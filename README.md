@@ -9,7 +9,7 @@ gets tools ("skills") such as email, a browser, your apps and your own MCP serve
 - **A 3D office** (Three.js): every agent is a character that shows what it is doing, live.
 - **Agents that work in your chats:** link a Telegram bot to an agent; it answers, runs automations and reports back.
 - **Brains:** Claude Code or Codex (sign in with your plan or use an API key), open-source models (DeepSeek, Qwen, GLM and others
-  on Fireworks AI, with your key), or a Direct API key (OpenAI or Anthropic: chat only, no tools).
+  on Fireworks AI, with your key), or a Direct API key (OpenAI or Anthropic). Every brain gets the same tools.
 - **Brain Pool:** add brains once, give them to agents, switch, or auto-rotate to the next one when a brain fails.
 - **Skills and tools:** give each agent exactly the tools it needs: email, a headless browser, automations, issues, colleagues,
   Buffer, Airtable, Supabase, Composio apps, MCP servers, and your own computer (the desktop agent). Agents can also write skills
@@ -32,8 +32,8 @@ curl -fsSL https://raw.githubusercontent.com/divinahub/palverse/main/install.sh 
 That's all: Palverse runs at **http://localhost:8080**. The script installs Docker if needed (Linux; on a Mac or Windows install
 Docker Desktop first), makes every password and key itself, starts the bundle (database, API, web app and agent) and prints a
 **setup token**. Open the address, enter the token, choose your email and password: you are the owner. **Getting started** in the
-app then adds a brain: a Direct API key (OpenAI or Anthropic: chat), or sign in with Claude Code or Codex (agents also get
-tools, files and skills).
+app then adds a brain: a Direct API key (OpenAI or Anthropic), or sign in with Claude Code or Codex.
+Each gives agents the same tools, files and skills.
 
 - On a server with a domain (HTTPS, for real use): add `-s -- --domain team.example.com` after `bash`.
 - Then: `palverse start | stop | restart | status | logs | update | uninstall`. On Linux it is also a systemd service that starts at

@@ -479,10 +479,11 @@ def api_brain_meta():
 
 
 class DirectBrain:
-    """An AI provider's API with the workspace's own key (direct_brain.py): replies from the chat log, no tools, no agent host.
-    What a new install uses first (onboarding); Claude Code / Codex brains on the agent host add tools, files and a browser."""
+    """An AI provider's API with the workspace's own key. With an agent host (the self-hosted bundle always has one) it runs like the
+    other brains, with the same tools, skills, MCP servers and automations: Claude Code on an Anthropic key, Codex on an OpenAI key
+    (remote_agents.api_engine). Without one it answers from the chat log through the provider's API (direct_brain.py), chat only."""
     type, label = 'api', 'Direct API (e.g. OpenAI, Anthropic)'
-    help = 'Answers with your own OpenAI or Anthropic API key. No tools or files: add a Claude Code or Codex brain for those.'
+    help = 'Runs on your own OpenAI or Anthropic API key, with the same tools as the other brains (Claude Code for an Anthropic key, Codex for an OpenAI key). Usage is billed to your account.'
     login_command = ''
     owner_only = False
     MODELS = {''}
@@ -506,8 +507,10 @@ class DirectBrain:
         return cfg
 
     async def run(self, A, ctx):
-        import direct_brain as DB
+        import direct_brain as DB, remote_agents as RAG
         b = ctx['wire']['brain']
+        if b.get('id') and not ctx.get('verification') and RAG.config(A):  # an agent host: the same sessions and tools as the other brains
+            return await (Codex() if RAG.api_engine(b) == 'codex' else ClaudeCode()).run(A, ctx)
         key = A.dec_key(b.get('token_enc') or '')
         if not key: raise WiringError(503, 'The saved API key could not be read. Enter it again in Palverse.')
         system = (f'You are {ctx["staff_name"]}, an AI staff member in Palverse. Messages reach you from '
@@ -1904,7 +1907,7 @@ async def brain_tools(A, kind, tools, owner=True, previous=(), tp=None, tenant=N
     """Permissions (shell = root on the agent host) and skills for Claude Code sessions, checked against what the agent host offers."""
     if tools == []:
         return []
-    if kind not in ('claude_code', 'codex', 'fireworks') or not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
+    if kind not in ('claude_code', 'codex', 'fireworks', 'api') or not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
         raise WiringError(400, 'Unsupported brain tools.')
     tools = [t for t in tools if t not in AUTO_SKILLS]  # always on, added each turn: never stored
     if not tools: return []
@@ -2350,7 +2353,7 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
             if not owner and not CUSTOMER_TOOLS: raise WiringError(403, 'Platform owner only.')
             br = wire.get('brain') or {}
             kind = ((await P(A).find_one({'id': br['ref']})) or {}).get('type') if br.get('ref') else br.get('type')
-            if kind not in ('claude_code', 'fireworks') and not (kind == 'codex' and br.get('ref')): raise WiringError(409, 'Tools need a pooled Codex, Claude Code or Fireworks AI brain on this agent.')
+            if kind not in ('claude_code', 'fireworks') and not (kind in ('codex', 'api') and br.get('ref')): raise WiringError(409, 'Tools need a pooled Codex, Claude Code, Fireworks AI or Direct API brain on this agent.')
             tl, apps = body.get('tools'), br.get('apps')
             if 'apps' in body:  # its Composio apps (the Tools checklist): ticking one turns the Composio tool on, none turns it off
                 import composio as CP
@@ -2363,7 +2366,7 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
             import mcp_pool as MP
             br = wire.get('brain') or {}
             kind = ((await P(A).find_one({'id': br['ref']})) or {}).get('type') if br.get('ref') else br.get('type')
-            if kind not in ('claude_code', 'fireworks') and not (kind == 'codex' and br.get('ref')): raise WiringError(409, 'MCP servers need a pooled Codex, Claude Code or Fireworks AI brain on this agent.')
+            if kind not in ('claude_code', 'fireworks') and not (kind in ('codex', 'api') and br.get('ref')): raise WiringError(409, 'MCP servers need a pooled Codex, Claude Code, Fireworks AI or Direct API brain on this agent.')
             try: upd['brain'] = {**br, 'mcp': await MP.agent_ids(A, body.get('ids'), tenant)}
             except MP.McpError as e: raise WiringError(400, str(e))
         elif sub == '/brain' and method == 'DELETE':

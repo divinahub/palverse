@@ -13,7 +13,7 @@ If it stops, it says why: Docker not running (it tries to start it), the port in
 `install.sh` does everything below for you (see the README): Docker, settings in `.env`, secrets in `data/secrets/`, MongoDB with a
 generated password, the web app (site build), the API, the agent and Caddy for HTTPS (`docker-compose.prod.yml`). Then:
 1. Open the address it prints → `/setup`, enter the setup token, your email, a password and your workspace name.
-2. Getting started (in the app): Add a brain → Direct API (one OpenAI or Anthropic key: chat) or Claude Code / Codex (sign in: tools, files, skills) →
+2. Getting started (in the app): Add a brain → Direct API (one OpenAI or Anthropic key) or Claude Code / Codex (sign in); each has tools, files and skills →
    give it to every agent → say hello.
 3. Invite people from Members: each gets a one-time link to set their password.
 Sign-in is email + password by default; Google sign-in is optional (`firebase-config.json`). `PV_AUTH=google` turns passwords off.

@@ -4,7 +4,7 @@ import {byGroup, filterBarHTML, matches, BAR_CSS} from './tool-groups.mjs';
 import {openDesktop} from './desktopview.js';
 import {groupedModelSelect, bindModelHints} from './model-groups.mjs';
 import {workspaceBox, openFolder, runImport, freshFiles, filesCss, FOLDER, openText, saveText, renameEntry, deleteEntry} from './workspacefiles.js';
-const sessionBrain = b => b?.type === 'claude_code' || b?.type === 'fireworks' || (b?.type === 'codex' && b.id && !b.local);  // Fireworks AI: Claude Code on a Fireworks model, same tools (staff_wiring.py)
+const sessionBrain = b => b?.type === 'claude_code' || b?.type === 'fireworks' || ((b?.type === 'codex' || (b?.type === 'api' && st.meta?.agent_host !== false)) && b.id && !b.local);  // Direct API: Claude Code / Codex on its key when there is an agent host  // Fireworks AI: Claude Code on a Fireworks model, same tools (staff_wiring.py)
 // Per-staff Telegram channel and CLI brain settings.
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const api = async (method, path = '', body) => {
@@ -572,7 +572,7 @@ function assignOffer(instance) {
     <button data-assign-all="${esc(instance.id)}"${st.busy ? ' disabled' : ''}>Give it to all agents</button>
     <button data-pool-continue${st.busy ? ' disabled' : ''}>Continue</button></div>`;
 }
-function apiBrainFields(def) {  // Direct API: the workspace's own OpenAI / Anthropic key; chat only, no agent host
+function apiBrainFields(def) {  // Direct API: the workspace's own OpenAI / Anthropic key; runs as Claude Code / Codex on the agent host (chat only without one)
   const prov = def.providers.find(p => p.id === st.apiProvider) || def.providers[0];
   return `<label><small>AI service</small><select name="apiProvider">${def.providers.map(p => `<option value="${esc(p.id)}"${p.id === prov.id ? ' selected' : ''}>${esc(p.label)}</option>`).join('')}</select></label>
     <label><small>API key</small><input name="brainToken" type="password" autocomplete="off" required placeholder="Paste the key"></label>

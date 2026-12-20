@@ -43,14 +43,27 @@ async def session_brain(A, brain_id, body):
     b = await A.db.staff_brains.find_one({'id': brain_id})
     if not b: raise ValueError('Unknown brain instance.')
     if b.get('local_device'): raise ValueError('Run this Brain through its workspace or an assigned agent.')
-    if b.get('type') not in ('claude_code', 'codex', 'fireworks'): raise ValueError('Unsupported session brain.')
+    if b.get('type') not in ('claude_code', 'codex', 'fireworks', 'api'): raise ValueError('Unsupported session brain.')
     out = {'brain': {'profile': b['id'], 'auth': b.get('auth', 'login'), 'tools': b.get('tools') or [], 'name': b.get('name', '')}}
-    if b['type'] in ('codex', 'fireworks'): out['brain']['type'] = b['type']  # Fireworks AI: Claude Code on Fireworks (agent host fireworks_env)
+    engine = api_engine(b) if b['type'] == 'api' else b['type']  # Direct API: Claude Code on an Anthropic key, Codex on an OpenAI key
+    if engine in ('codex', 'fireworks'): out['brain']['type'] = engine  # Fireworks AI: Claude Code on Fireworks (agent host fireworks_env)
     if b.get('auth') == 'token':
         out['token'] = A.dec_key(b['token_enc']) if b.get('token_enc') else ''
         if not out['token']: raise ValueError('The saved API key of this brain instance could not be read.')
-    if not body.get('model') and b.get('model'): out['model'] = b['model']
+    if not body.get('model') and b.get('model'): out['model'] = api_model(b) if b['type'] == 'api' else b['model']
     return out
+
+
+def api_engine(b):
+    """The agent host engine a Direct API brain runs on: Codex for an OpenAI key, Claude Code for an Anthropic key."""
+    return 'codex' if b.get('provider') == 'openai' else 'claude_code'
+
+
+def api_model(b):
+    """Its model as the engine names it: Claude Code takes opus / sonnet / haiku, Codex the OpenAI model name."""
+    m = str(b.get('model') or '')
+    if api_engine(b) == 'codex': return m
+    return next((k for k in ('opus', 'sonnet', 'haiku') if k in m), '')
 
 
 CHAT_ID = re.compile(r'chat_([0-9a-f]{24})')
