@@ -22,7 +22,7 @@ RUN /opt/venv/bin/pip install --no-cache-dir playwright==${PLAYWRIGHT_VERSION} \
  && /opt/venv/bin/playwright install --with-deps chromium && rm -rf /var/lib/apt/lists/* && chmod -R a+rX /opt/ms-playwright
 COPY sitebuilder/service/ /opt/palverse/service/
 COPY skills/ /opt/palverse/skills/
-RUN rm -r /opt/palverse/skills/insights /opt/palverse/skills/transcriber /opt/palverse/skills/video-maker /opt/palverse/skills/remote-chrome /opt/palverse/skills/images /opt/palverse/skills/speech /opt/palverse/skills/drive  # palverse.io's apps and its Selenium Grid: not in the bundle
+RUN rm -rf /opt/palverse/skills/drive  # Google Drive: palverse.io's own Google sign-in, not in the bundle
 ENV PATH=/opt/venv/bin:$PATH RA_HOME=/data SB_HOME=/data RA_BRAIN_PROFILES=/data/brains RA_SKILLS_DIR=/opt/palverse/skills \
     RA_SANDBOX_MODE=inplace \
     DISABLE_AUTOUPDATER=1 DISABLE_TELEMETRY=1 DISABLE_ERROR_REPORTING=1 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
