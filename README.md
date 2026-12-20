@@ -24,21 +24,6 @@ your own database ([docs/self-hosting.md](docs/self-hosting.md)).
 Quick links: [Install](#install-one-command) · [Run locally](#run-locally-to-develop) · [Architecture](docs/architecture.md) · [Self-hosting](docs/self-hosting.md) ·
 [Write a skill](docs/writing-skills.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-## Layout
-| path | what |
-|---|---|
-| `frontend/src/main.js` | the whole 3D app (workspaces: resort / room / office, Cartoon & Realistic styles, minimap, follow, roof & walls slider) |
-| `frontend/build.sh` | esbuild bundle -> `site/assets/office.js` |
-| `site/` | the deployed static site (`index.html`, `assets/office.js`, glTF people models (CC0, see `assets/models/README.md`), textures, `README-bots.md`) |
-| `api-py/` | **the backend** (Python 3.12, FastAPI + uvicorn + motor): `app.py` serves `/site` and the API (sign-in, workspaces, agents, chats, channels, events, SSE `/api/stream`); the other modules are its features (brains, skills, automations, issues, calendar...) |
-| `api-py/Dockerfile`, `requirements.txt` | image `palverse-api-py` |
-| `api-py/tests/parity.py` | parity test suite (run against two base URLs) |
-| `api/` | runtime data mounted at `/app`: `bots.json`, `login.html` |
-| `api/bots.json` | the dev stack's demo agent, Alex (id, name, zone, color, staffList). A real install does not read it: its agents are made in the app |
-| `sitebuilder/` | the agent host (`service/`: brains, agent sessions, skills) |
-| `skills/` | the agents' skills ([docs/writing-skills.md](docs/writing-skills.md)) |
-| `deploy/` | reference docker-compose, Mongo init example, website-host pages |
-
 ## Install (one command)
 On your computer (with Docker) or a Linux server:
 ```bash
