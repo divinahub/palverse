@@ -4,5 +4,5 @@ pillow==13.0.0
 pymongo==4.20.3
 
 # Video Transcriber runs on the builder/agent server, never the main API host.
-yt-dlp[default]>=2025.10.22
+yt-dlp[default]>=2026.12.12
 webvtt-py>=0.5.1,<1
