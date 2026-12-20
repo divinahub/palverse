@@ -1,0 +1,10 @@
+{
+  "label": "Browser",
+  "category": "Productivity",
+  "summary": "a web browser of its own: open websites, read them, click, fill in forms and sign in, take screenshots (headless Chromium on this install)",
+  "risk": "medium",
+  "help": "A headless Chromium on this Palverse's agent host. Each agent keeps its own cookies and sign-ins. It opens public websites only, never addresses on this install's own network.",
+  "agent_only": true,
+  "tools": ["Bash", "Read"],
+  "allow": ["Bash(python3 {dir}/browser.py:*)"]
+}

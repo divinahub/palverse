@@ -1,0 +1,23 @@
+node_modules/
+secrets/
+palverse-secrets/
+*.env
+.env
+!.env.example
+*.bak*
+*.v[0-9]*.js
+password*.txt
+*token*.txt
+sim.sh
+data/
+*.sqlite
+*.db
+*.png.tmp
+test-results/
+__pycache__/
+*.pyc
+.venv/
+
+# built by frontend/build.sh (CI builds it; never commit the bundle)
+site/assets/office.js
+.DS_Store

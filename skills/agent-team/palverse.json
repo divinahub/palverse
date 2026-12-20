@@ -1,0 +1,11 @@
+{
+  "label": "Team (Business Owner)",
+  "category": "Productivity",
+  "summary": "the workspace's AI team (list agents, add a new agent with a brain, tools and instructions, connect its Telegram bot)",
+  "risk": "medium",
+  "help": "Always on for the Business Owner agent (Alex) only. When the owner or an admin asks in the chat, Alex adds an agent to the workspace (plan limits apply), gives it a brain from the Brain Pool, tools and instructions, and sends a secure link for its Telegram bot token.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/team.py:*)"],
+  "grants": ["team"]
+}

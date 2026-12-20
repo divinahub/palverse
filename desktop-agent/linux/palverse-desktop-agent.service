@@ -1,0 +1,26 @@
+[Unit]
+Description=Palverse headless device agent
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=palverse-agent
+Group=palverse-agent
+StateDirectory=palverse-agent
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/palverse-agent
+Environment=HOME=/var/lib/palverse-agent
+ExecStart=/opt/palverse-agent/python /opt/palverse-agent/palverse_agent.py run --headless
+Restart=on-failure
+RestartSec=5
+KillMode=control-group
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectHome=yes
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

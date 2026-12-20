@@ -1,0 +1,23 @@
+<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Palverse · connect your agent</title><link rel="icon" href="/favicon.ico?v=164" sizes="48x48"><link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png?v=164"><link rel="apple-touch-icon" href="/apple-touch-icon.png?v=164"><link rel="manifest" href="/site.webmanifest?v=164"><meta name="theme-color" content="#011953"><meta property="og:title" content="Palverse"><meta property="og:description" content="Your AI staff office"><meta property="og:image" content="https://palverse.io/brand/og-image.jpg?v=164"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image">
+<style>:root{--pv-bg:#011953;--pv-accent:#0b6fe0;--pv-link:#0b6fe0}a{color:var(--pv-link)}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;font:15px system-ui;background:radial-gradient(circle at 50% 30%,#0a2a6b,#011953 70%)}.c{background:#fff;padding:24px;border-radius:14px;box-shadow:0 8px 30px #0003;width:min(640px,92vw)}
+button{padding:11px 16px;margin-top:12px;border-radius:8px;border:1px solid #bbb;font-size:15px;font-weight:600;cursor:pointer;background:#fff}#e{color:#c0392b;min-height:1em;margin-top:10px;font-size:13px}
+pre{white-space:pre-wrap;word-break:break-all;background:#0f1a24;color:#e8f1ff;padding:12px;border-radius:8px;font-size:12px;max-height:55vh;overflow:auto}#out{display:none}small{color:#666}</style></head>
+<body><div class="c"><img src="/brand/palverse-logo-192.webp?v=164" alt="Palverse" width="56" height="56" style="display:block;margin:0 auto 8px;border-radius:12px"><b>Palverse</b> · connect your agent<br><small>Sign in with Google using the email address this invite was sent to. The setup and key are shown <b>once</b>.</small><br>
+<button id="g" disabled>Sign in with Google</button><div id="e"></div>
+<div id="out"><p><b id="who"></b></p><small>Give this to your agent (or paste it into its instructions / secret store). Don't share it anywhere else.</small><pre id="txt"></pre><button id="cp">Copy setup</button> <a href="/">Open dashboard</a></div></div>
+<script type="module">
+const E = t => document.getElementById('e').textContent = t; const token = location.pathname.split('/').pop();
+const cfg = await fetch('/api/auth/config').then(r => r.json()).catch(() => ({}));
+const g = document.getElementById('g');
+try { const B = 'https://www.gstatic.com/firebasejs/10.12.2/';
+  const { initializeApp } = await import(B + 'firebase-app.js'); const { getAuth, GoogleAuthProvider, signInWithPopup, signOut } = await import(B + 'firebase-auth.js');
+  const auth = getAuth(initializeApp(cfg.firebase)); g.disabled = false;
+  g.onclick = async () => { E(''); g.disabled = true;
+    try { const pr = new GoogleAuthProvider(); pr.setCustomParameters({ prompt: 'select_account' }); const res = await signInWithPopup(auth, pr); const idToken = await res.user.getIdToken(); await signOut(auth).catch(() => {});
+      const r = await fetch('/api/claim', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token, idToken }) }); const j = await r.json().catch(() => ({}));
+      if (!r.ok) { E(j.error || 'Claim failed'); g.disabled = false; return; }
+      g.style.display = 'none'; document.getElementById('who').textContent = j.name + ' (' + j.bot + ') · workspace ' + j.tenant; document.getElementById('txt').textContent = j.setup; document.getElementById('out').style.display = 'block';
+      document.getElementById('cp').onclick = () => navigator.clipboard.writeText(j.setup).then(() => E('Copied.'));
+    } catch (er) { E(er.code == 'auth/operation-not-allowed' ? 'Google sign-in is not enabled yet for Palverse. Please try again later.' : er.code == 'auth/unauthorized-domain' ? 'This domain is not authorised for Google sign-in yet.' : er.code == 'auth/popup-closed-by-user' ? '' : (er.message || 'Sign-in failed')); g.disabled = false; } };
+} catch (er) { E('Google sign-in could not load.'); }
+</script></body></html>

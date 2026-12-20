@@ -1,0 +1,25 @@
+# Reference compose file equivalent to the production setup (production uses plain `docker run`, see README).
+services:
+  palverse-mongodb:
+    image: mongo:7
+    container_name: palverse-mongodb
+    restart: unless-stopped
+    env_file: ./secrets/mongo.env           # MONGO_INITDB_ROOT_USERNAME / _PASSWORD, MONGO_APP_USER / MONGO_APP_PASSWORD
+    volumes:
+      - ./data/mongo:/data/db
+      - ./deploy/mongo-init:/docker-entrypoint-initdb.d:ro
+  palverse-web:
+    build: ./api-py
+    image: palverse-api-py
+    container_name: palverse-web
+    restart: unless-stopped
+    env_file: ./secrets/mongo-app.env       # MONGO_URL=mongodb://<user>:<pass>@palverse-mongodb:27017/palverse?authSource=palverse
+    volumes:
+      - ./site:/site:ro
+      - ./api:/app:ro                     # bots.json, login.html
+      - ./secrets:/secrets:ro               # password.txt, ingest-token.txt (never commit)
+    depends_on: [palverse-mongodb]
+networks:
+  default:
+    name: palverse
+    external: true

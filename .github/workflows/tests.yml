@@ -1,0 +1,86 @@
+name: tests
+on: [push, pull_request]
+permissions:
+  contents: read
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  api:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip, cache-dependency-path: 'api-py/requirements*.txt'}
+      - name: ffmpeg and fonts
+        run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg fonts-noto-core
+      - run: pip install -r api-py/requirements.txt -r api-py/requirements-dev.txt
+      - run: pytest -q api-py/tests
+  agent-host:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: '3.12', cache: pip}
+      - run: pip install -r sitebuilder/service/requirements.txt -r api-py/requirements-dev.txt
+      - run: pytest -q sitebuilder/service/tests
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run: {working-directory: frontend}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: {node-version: '22', cache: npm, cache-dependency-path: frontend/package-lock.json}
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - name: build the bundle
+        run: npx esbuild src/main.js --bundle --minify --format=esm --target=safari15,es2020 --outfile=../site/assets/office.js
+  compose:  # the local stack a contributor gets with `docker compose up`
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: start it
+        run: docker compose up -d --build --wait --wait-timeout 600 api && docker compose run --rm seed
+      - name: sign in with the dev login and see the demo office
+        run: |
+          curl -fsS -o /dev/null http://localhost:8080/login
+          curl -fsS -c jar -X POST http://localhost:8080/api/auth/dev -H 'content-type: application/json' -d '{"email":"owner@example.com"}'
+          curl -fsS -b jar http://localhost:8080/api/me | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['platform_owner'] and 'palverse' in [t['id'] for t in d['tenants']], d; print('ok', d['email'])"
+      - if: failure()
+        run: docker compose logs --no-color | tail -200
+  install:  # what a new user runs: the one-command installer, then the first-run setup with its token
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh (no domain, port 8080)
+        run: ./install.sh --yes --port 8080
+      - name: setup with the printed token, then sign in with the new password
+        run: |
+          . ./.env
+          curl -fsS http://127.0.0.1:8080/api/setup | grep -q '"needed":true'
+          curl -fsS -c jar -X POST http://127.0.0.1:8080/api/setup -H 'content-type: application/json' \
+            -d "{\"token\":\"$PV_SETUP_TOKEN\",\"email\":\"owner@example.com\",\"password\":\"a long test password\",\"workspace\":\"CI Co\"}"
+          curl -fsS -c jar2 -X POST http://127.0.0.1:8080/api/auth/password -H 'content-type: application/json' \
+            -d '{"email":"owner@example.com","password":"a long test password"}'
+          curl -fsS -b jar2 http://127.0.0.1:8080/api/onboarding | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['show'] and len(d['agents'])==4, d; print('onboarding ok')"
+      - name: the bundle's agent is connected; palverse.io's own pages are not served
+        run: |
+          curl -fsS -b jar2 http://127.0.0.1:8080/api/onboarding | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['agent_host'], d"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/pricing)" = 404
+          if curl -fsS http://127.0.0.1:8080/login | grep -qi 'early access'; then echo 'the landing page is in the bundle'; exit 1; fi
+          docker compose -p palverse -f docker-compose.prod.yml exec -T agent sh -c 'claude --version && codex --version'
+      - name: the palverse command and the systemd service (start | stop | status)
+        run: |
+          palverse status
+          systemctl is-enabled palverse.service
+          sudo systemctl stop palverse
+          if palverse status; then echo "still running after systemctl stop"; exit 1; fi
+          sudo systemctl start palverse
+          palverse status
+          palverse stop
+          sudo service palverse start
+          palverse restart
+          curl -fsS http://127.0.0.1:8080/api/setup | grep -q '"needed":false'  # the data is kept
+      - if: failure()
+        run: docker compose -p palverse -f docker-compose.prod.yml logs --no-color | tail -200

@@ -1,0 +1,88 @@
+# Palverse on a server: install.sh writes .env and starts this. By hand: docker compose -f docker-compose.prod.yml up -d --build
+# The bundle: MongoDB (password from .env, not reachable from outside), the web app (the site build), the API, the agent (Claude Code and
+# Codex brains, the agents' workspaces and skills), and Caddy for HTTPS when PV_DOMAIN is set (COMPOSE_PROFILES=https).
+# Data lives in Docker volumes; secrets in ./data/secrets and .env (never in git).
+name: palverse
+
+services:
+  mongo:
+    image: mongo:7
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:?run install.sh}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?run install.sh}
+    volumes: [mongo:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      retries: 30
+
+  site:  # builds the frontend once (site/assets/office.js), then exits
+    image: node:22-alpine
+    working_dir: /work/frontend
+    volumes: [./frontend:/work/frontend, ./site:/work/site, frontend_modules:/work/frontend/node_modules]
+    command: sh -c "npm ci --no-audit --no-fund && npx esbuild src/main.js --bundle --minify --format=esm --target=safari15,es2020 --outfile=../site/assets/office.js"
+
+  api:
+    build: ./api-py
+    image: palverse-api
+    restart: unless-stopped
+    environment:
+      MONGO_URL: mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@mongo:27017/palverse?authSource=admin
+      PV_ORIGINS: ${PV_ORIGINS:?run install.sh}
+      PV_SETUP_TOKEN: ${PV_SETUP_TOKEN:-}
+      PV_OWNER_EMAIL: ${PV_OWNER_EMAIL:-}
+      PV_SITES_IP: ${PV_SITES_IP:-}
+      PV_SITE: /site
+      PV_APP: /app
+      PV_SECRETS: /secrets
+      PV_FILES_DIR: /data/files
+      PV_AGENT_URL: http://agent:8791
+      PV_AGENT_TOKEN: ${PV_AGENT_TOKEN:?run install.sh}
+      PV_SITE_PAGES: ${PV_SITE_PAGES:-0}  # 1: also serve palverse.io's own pages (pricing, early access...)
+      PV_SKILL_API: http://api  # agents' skills call this API inside the bundle (never palverse.io)
+      PV_EDITION: self  # one team's own Palverse: no platform console, billing, usage, hiring, departments or administration
+    volumes:
+      - ./site:/site:ro
+      - ./api:/app:ro
+      - ./data/secrets:/secrets:ro
+      - files:/data/files
+    ports: ["${PV_BIND:-127.0.0.1}:${PV_HTTP_PORT:-8080}:80"]
+    depends_on:
+      mongo: {condition: service_healthy}
+      site: {condition: service_completed_successfully}
+      agent: {condition: service_started}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/api/auth/config', timeout=3)"]
+      interval: 10s
+      retries: 30
+
+  agent:  # sitebuilder/agent-host: the agent host, reached only by the API (no port outside); each turn runs here as user 10001
+    build: {context: ., dockerfile: sitebuilder/agent-host/Dockerfile}
+    image: palverse-agent-host
+    restart: unless-stopped
+    environment:
+      SB_MONGO_URL: mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@mongo:27017/palverse?authSource=admin
+      RA_TOKEN: ${PV_AGENT_TOKEN:?run install.sh}
+      RA_MAX_RUNNING: "0"  # no limit on sessions running at once: your own machine
+      RA_SKILL_API: http://api  # the API skills may call over http (only this one, inside the bundle)
+    volumes: [agent_data:/data]
+    depends_on:
+      mongo: {condition: service_healthy}
+
+  caddy:
+    image: caddy:2
+    profiles: [https]
+    restart: unless-stopped
+    environment: {PV_DOMAIN: "${PV_DOMAIN:-}"}
+    ports: ["80:80", "443:443"]
+    volumes: [./deploy/Caddyfile:/etc/caddy/Caddyfile:ro, caddy_data:/data, caddy_config:/config]
+    depends_on: [api]
+
+volumes:
+  mongo:
+  agent_data:
+  files:
+  frontend_modules:
+  caddy_data:
+  caddy_config:

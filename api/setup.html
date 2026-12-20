@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Set up Palverse</title><link rel="icon" href="/favicon.ico">
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;
+background:radial-gradient(circle at 30% 20%,#1b2a4a,#0b1020 60%);font:15px/1.5 system-ui,sans-serif;color:#e8ecf6;padding:20px}
+.card{width:100%;max-width:440px;background:#121a2ccc;border:1px solid #ffffff1f;border-radius:16px;padding:28px;box-shadow:0 20px 60px #0008}
+h1{font-size:22px;margin:0 0 4px}p.sub{margin:0 0 18px;color:#aab3c8}label{display:block;margin:12px 0 4px;font-size:13px;color:#c5cce0}
+input{width:100%;padding:10px 12px;border-radius:9px;border:1px solid #ffffff33;background:#0b1020;color:#fff;font:inherit}
+input:focus{outline:2px solid #4c8dff;border-color:transparent}small{color:#8f99b3}button{margin-top:18px;width:100%;padding:11px;border:0;
+border-radius:10px;background:#3d7bff;color:#fff;font:600 15px system-ui;cursor:pointer}button:disabled{opacity:.6}
+.err{margin-top:12px;color:#ff8f8f;min-height:1.2em}.ok{color:#8fe3a8}.step{font-size:12px;color:#7f8bab;text-transform:uppercase;letter-spacing:.06em}
+</style></head><body>
+<main class="card">
+  <div class="step" id="step">First-run setup</div>
+  <h1 id="title">Set up Palverse</h1>
+  <p class="sub" id="sub">You are the first person here: you become the owner of this Palverse.</p>
+  <form id="f" autocomplete="on">
+    <div id="tokenRow"><label for="token">Setup token</label><input id="token" name="token" required autocomplete="off" spellcheck="false">
+      <small>Shown by the install script (and in the API log).</small></div>
+    <div id="nameRow"><label for="name">Your name</label><input id="name" name="name" maxlength="60" autocomplete="name"></div>
+    <label for="email">Email</label><input id="email" name="email" type="email" required autocomplete="username">
+    <label for="password">Password</label><input id="password" name="password" type="password" minlength="10" required autocomplete="new-password">
+    <small>At least 10 characters.</small>
+    <label for="password2">Password again</label><input id="password2" type="password" minlength="10" required autocomplete="new-password">
+    <div id="wsRow"><label for="workspace">Workspace name</label><input id="workspace" name="workspace" maxlength="60" required placeholder="Your company or team"></div>
+    <div id="agentRow" hidden><label for="agent">Name your AI boss</label><input id="agent" name="agent" maxlength="40" placeholder="Alex">
+      <small>Your first AI agent. It runs things with you and can hire the rest of your AI team.</small></div>
+    <button id="go">Create my account</button>
+    <div class="err" id="e" role="alert"></div>
+  </form>
+</main>
+<script type="module">
+const $ = id => document.getElementById(id), E = t => $('e').textContent = t;
+const invite = new URLSearchParams(location.search).get('invite');
+const info = await fetch('/api/setup' + (invite ? '?invite=' + encodeURIComponent(invite) : ''), { cache: 'no-store' }).then(r => r.json()).catch(() => ({}));
+const hide = id => { $(id).hidden = true; $(id).querySelectorAll('input').forEach(i => i.required = false); };
+if (invite) {
+  hide('tokenRow'); hide('wsRow'); hide('nameRow'); hide('agentRow');
+  $('step').textContent = 'Invitation'; $('title').textContent = 'Set your password'; $('go').textContent = 'Set password and sign in';
+  if (info.invite) { $('email').value = info.invite.email; $('email').readOnly = true; $('sub').textContent = 'Choose a password for ' + info.invite.email + '.'; }
+  else { $('sub').textContent = 'This link was already used or has expired. Ask the workspace owner for a new one.'; $('f').hidden = true; }
+} else if (!info.needed) {
+  $('title').textContent = 'Palverse is set up'; $('sub').innerHTML = 'Sign in on the <a href="/login" style="color:#8fb6ff">sign-in page</a>.'; $('f').hidden = true; $('step').hidden = true;
+}
+if (!invite && info.edition === 'self') $('agentRow').hidden = false;  // the self-hosted edition starts with one agent: you name it
+$('f').onsubmit = async ev => {
+  ev.preventDefault(); E('');
+  if ($('password').value !== $('password2').value) return E('The two passwords are not the same.');
+  $('go').disabled = true;
+  const body = invite ? { invite, password: $('password').value }
+    : { token: $('token').value.trim(), name: $('name').value, email: $('email').value, password: $('password').value, workspace: $('workspace').value, agent: $('agent').value };
+  const r = await fetch(invite ? '/api/auth/password/set' : '/api/setup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (r.ok) { $('e').className = 'ok'; E('Done. Opening Palverse…'); location.replace('/'); }
+  else { E(j.error || 'That did not work. Try again.'); $('go').disabled = false; }
+};
+</script>
+</body></html>

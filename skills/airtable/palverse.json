@@ -1,0 +1,11 @@
+{
+  "label": "Airtable",
+  "category": "Performance",
+  "summary": "the workspace's Airtable bases (read, filter, create, update and delete records)",
+  "risk": "medium",
+  "help": "Uses the Airtable personal access token an owner or admin connected in the ☰ menu → Connectors → Airtable. It reaches only the bases and scopes that token was given.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/airtable.py:*)"],
+  "grants": ["airtable"]
+}

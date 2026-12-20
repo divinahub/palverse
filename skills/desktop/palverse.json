@@ -1,0 +1,11 @@
+{
+  "label": "Computers (desktop agent)",
+  "category": "Productivity",
+  "summary": "the person's own computer through the Palverse desktop agent (commands, files in allowed folders, screenshots), with their Allow",
+  "risk": "high",
+  "help": "Always on; an agent sees only the computers an owner allowed for it (Agent Settings → Computers). Each action shows a dialog on the computer unless the person chose otherwise there. Only when an owner or admin asks, or an automation they set up.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/desktop.py:*)"],
+  "grants": ["desktop"]
+}

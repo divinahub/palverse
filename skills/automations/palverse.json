@@ -1,0 +1,11 @@
+{
+  "label": "Automations",
+  "category": "Productivity",
+  "summary": "its own scheduled tasks and webhooks (run a prompt on a schedule or on each webhook event in this chat and report here), and its events on the workspace calendar",
+  "risk": "medium",
+  "help": "The agent can create, change, pause and delete its own automations (cron or one-time, at most every 15 minutes, 20 per agent) when the owner or an admin asks. Runs happen in the chat they were set up from. Send /automations in the chat to see them.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/auto.py:*)"],
+  "grants": ["automation"]
+}

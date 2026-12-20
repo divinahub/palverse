@@ -1,0 +1,8 @@
+# Only the agent image (sitebuilder/agent-host/Dockerfile) builds from the repo root: it gets the agent service and the skills, nothing
+# else (never .env, data/ or secrets).
+*
+!sitebuilder/service/*.py
+!sitebuilder/service/requirements.txt
+!skills/
+skills/**/__pycache__
+skills/**/tests

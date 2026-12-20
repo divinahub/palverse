@@ -1,0 +1,19 @@
+{
+  "name": "palverse-frontend",
+  "version": "1.0.0",
+  "description": "",
+  "scripts": {
+    "build": "./build.sh",
+    "test": "node --test src/*.test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "AGPL-3.0-only",
+  "type": "commonjs",
+  "dependencies": {
+    "esbuild": "^0.28.2",
+    "playwright": "^1.64.1",
+    "three": "^0.170.0"
+  },
+  "private": true
+}

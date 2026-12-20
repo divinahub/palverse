@@ -1,0 +1,11 @@
+{
+  "label": "Email",
+  "category": "Sales",
+  "summary": "its own mailbox (read, draft and, when the owner allows it, send)",
+  "risk": "medium",
+  "help": "Uses the staff's Palverse mailbox (docs/mailboxes.md). Sending needs agent_send_enabled on the mailbox; otherwise drafts only.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/mail.py:*)"],
+  "grants": ["mail"]
+}

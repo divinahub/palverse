@@ -1,0 +1,11 @@
+{
+  "label": "Supabase",
+  "category": "Performance",
+  "summary": "the workspace's Supabase database (list tables, select, insert, update, delete rows, call functions)",
+  "risk": "high",
+  "help": "Uses the Supabase project URL and API key an owner or admin connected in the ☰ menu → Connectors → Supabase. With a secret (service_role) key it bypasses Row Level Security and can change any exposed table; with a publishable (anon) key your RLS policies apply.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/supabase.py:*)"],
+  "grants": ["supabase"]
+}

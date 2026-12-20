@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <EnableCompressionInSingleFile Condition="'$(PublishSingleFile)' == 'true'">true</EnableCompressionInSingleFile>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>Palverse Agent</AssemblyName>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <RootNamespace>Palverse</RootNamespace>
+    <ApplicationIcon>PalverseAgent.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../palverse_agent.py" LogicalName="palverse_agent.py" />
+    <EmbeddedResource Include="$(PythonRuntimeZip)" LogicalName="python.zip" Condition="'$(PythonRuntimeZip)' != ''" />
+  </ItemGroup>
+  <Target Name="RequireEmbeddedPythonOnPublish" BeforeTargets="PrepareForPublish">
+    <Error Condition="'$(PythonRuntimeZip)' == '' Or !Exists('$(PythonRuntimeZip)')"
+           Text="Publish with build_app.ps1 to include the Windows Python runtime." />
+  </Target>
+</Project>

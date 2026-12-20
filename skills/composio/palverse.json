@@ -1,0 +1,7 @@
+{
+  "label": "Composio",
+  "category": "Productivity",
+  "summary": "the workspace's apps through Composio (Gmail, Slack, GitHub, Notion, Google Calendar and hundreds more)",
+  "risk": "high",
+  "help": "Uses the Composio API key an owner or admin connected in the ☰ menu → Connectors → Composio. Palverse sends that workspace's Composio session as the MCP server composio each turn. Apps are connected there (Apps) or through a sign-in link the agent sends in chat; every agent with this tool shares them. The agent can send, post, change and delete in those apps."
+}

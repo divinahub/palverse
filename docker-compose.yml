@@ -1,0 +1,82 @@
+# Local development: `docker compose up`, then open http://localhost:8080 and use "Dev sign-in" with PV_OWNER_EMAIL.
+# Everything runs on this machine: MongoDB, the API (reloads when you edit api-py/), the frontend build (rebuilds on save) and
+# demo data. Nothing here talks to a Palverse server. Production uses its own deploy (see docs/self-hosting.md).
+name: palverse-dev
+
+x-api-env: &api-env
+  MONGO_URL: mongodb://mongo:27017/palverse
+  PV_OWNER_EMAIL: ${PV_OWNER_EMAIL:-owner@example.com}
+  PV_ORIGINS: http://localhost:${PV_PORT:-8080}
+  PV_DEV_LOGIN: "1"            # local only: the API refuses it unless every origin is localhost
+  PV_WORKERS: "0"              # no background jobs (website builder follow-ups, insights collection) on a laptop
+  PV_SITE: /site
+  PV_APP: /app
+  PV_SECRETS: /secrets
+  PV_FILES_DIR: /data/files
+
+services:
+  secrets:  # random local secrets, made once and kept in a volume (never in the repo)
+    image: alpine:3.20
+    volumes: [secrets:/secrets]
+    command:
+      - sh
+      - -c
+      - |
+        cd /secrets
+        for f in password.txt ingest-token.txt; do [ -s "$$f" ] || head -c 24 /dev/urandom | base64 | tr -d '\n=+/' > "$$f"; done
+        [ -s bot-key-enc.key ] || head -c 32 /dev/urandom | base64 > bot-key-enc.key
+        chmod 644 *; echo "local secrets ready"
+
+  mongo:
+    image: mongo:7
+    ports: ["127.0.0.1:${PV_MONGO_PORT:-27017}:27017"]   # this machine only
+    volumes: [mongo:/data/db]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 5s
+      retries: 20
+
+  frontend:  # esbuild watch: site/assets/office.js is rebuilt on every save in frontend/src
+    image: node:22-alpine
+    working_dir: /work/frontend
+    volumes: [./frontend:/work/frontend, ./site:/work/site, frontend_modules:/work/frontend/node_modules]
+    command: sh -c "npm ci --no-audit --no-fund && npx esbuild src/main.js --bundle --format=esm --target=safari15,es2020 --sourcemap --outfile=../site/assets/office.js --watch=forever"
+    healthcheck:
+      test: ["CMD", "test", "-s", "/work/site/assets/office.js"]
+      interval: 5s
+      retries: 60
+
+  api:
+    build: ./api-py
+    image: palverse-api-dev
+    environment: *api-env
+    ports: ["127.0.0.1:${PV_PORT:-8080}:80"]
+    volumes:
+      - ./api-py:/srv            # your code: uvicorn reloads on change
+      - ./site:/site:ro
+      - ./api:/app:ro
+      - secrets:/secrets:ro
+      - files:/data/files
+    command: ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "80", "--reload", "--reload-dir", "/srv"]
+    depends_on:
+      secrets: {condition: service_completed_successfully}
+      mongo: {condition: service_healthy}
+      frontend: {condition: service_healthy}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1/login', timeout=3)"]
+      interval: 5s
+      retries: 30
+
+  seed:  # demo data: the owner's workspace, its agents and some office activity (safe to run again)
+    image: palverse-api-dev
+    environment: *api-env
+    volumes: [./dev:/dev-scripts:ro, secrets:/secrets:ro]
+    command: ["python", "/dev-scripts/seed.py"]
+    depends_on:
+      api: {condition: service_healthy}
+
+volumes:
+  secrets:
+  mongo:
+  files:
+  frontend_modules:

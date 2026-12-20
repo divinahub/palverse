@@ -1,0 +1,13 @@
+[Unit]
+Description=Palverse agent sandbox network and egress firewall (DOCKER-USER rules)
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/palverse-sitebuilder/bin/agent-firewall.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=docker.service

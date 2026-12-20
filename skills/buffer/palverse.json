@@ -1,0 +1,8 @@
+{
+  "label": "Buffer",
+  "category": "Marketing",
+  "summary": "the Buffer account (social channels, posts, ideas, analytics) through Buffer's MCP server",
+  "risk": "high",
+  "help": "Connects https://mcp.buffer.com/mcp with the Buffer API key in secrets/mcp/buffer.token on the agent host. Published posts go out publicly on the connected channels.",
+  "mcp": {"url": "https://mcp.buffer.com/mcp", "secret": "buffer"}
+}

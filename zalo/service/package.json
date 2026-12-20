@@ -1,0 +1,1 @@
+{ "name": "palverse-zalo", "private": true, "type": "module", "dependencies": { "zca-js": "2.2.0" } }

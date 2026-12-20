@@ -1,0 +1,11 @@
+{
+  "label": "Colleagues",
+  "category": "Productivity",
+  "summary": "ask another agent of the workspace for information (e.g. Max's marketing summary), or pass it a task, with the approval of that agent's owner or admin",
+  "risk": "low",
+  "help": "Always on for every agent. The question is posted in the other agent's Telegram chat with Share once / Always / Reject buttons; once approved, that agent answers in its own chat and the answer comes back to the agent that asked. A task is posted with Accept task / Decline; once accepted, that agent does it in its own chat and its report comes back.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/ask.py:*)"],
+  "grants": ["colleagues"]
+}

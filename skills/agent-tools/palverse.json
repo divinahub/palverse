@@ -1,0 +1,11 @@
+{
+  "label": "Tools & MCP (self-service)",
+  "category": "Productivity",
+  "summary": "its own tools and MCP servers (list, switch on/off, add an MCP server, connect accounts through secure links)",
+  "risk": "medium",
+  "help": "Always on for every agent. When the owner or an admin asks in the chat, the agent switches its own skills on or off, writes and installs workspace skills, adds or attaches MCP servers and connects tool accounts. Keys are typed on a one-time secure page, never in the chat. Shell is always on for every agent.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/manage.py:*)"],
+  "grants": ["manage"]
+}

@@ -1,0 +1,8 @@
+# Secret scanning (https://github.com/gitleaks/gitleaks). Runs in CI (.github/workflows/secrets.yml) and as a pre-commit hook.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Placeholders and fake keys used by tests and docs"
+paths = ['''api/firebase-config\.example\.json''']
+regexes = ['''YOUR_API_KEY''', '''buf-key-1234567890''', '''wrong-key-123456789''', '''sk_elevenlabs_key_1234''', '''ours-key-1234567890''', '''changeme''']

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "brain",
+    "name": "Business Owner",
+    "zone": "AI Command",
+    "color": "#b388eb",
+    "staffList": [
+      {
+        "name": "Alex"
+      }
+    ],
+    "tenant": "palverse"
+  }
+]

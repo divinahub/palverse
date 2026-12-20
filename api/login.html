@@ -1,0 +1,70 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sign in · Palverse</title>
+<meta name="robots" content="noindex"><link rel="icon" href="/brand/favicon-32.png">
+<!-- The sign-in page of a Palverse install: email + password (accounts.py), Google when firebase-config.json exists, dev sign-in on localhost.
+     palverse.io's own landing page around it lives with its deploy, not in the product. -->
+<style>
+:root{--bg:#0b1324;--panel:#121a2c;--line:#ffffff14;--text:#eef2fa;--sub:#9fb0cc;--blue:#4da3ff}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;font:16px/1.55 system-ui,-apple-system,"Segoe UI",sans-serif;
+color:var(--text);background:radial-gradient(1200px 700px at 75% -10%,#1a2a4d 0,transparent 60%),var(--bg)}a{color:var(--blue)}
+.card{width:min(400px,100%);background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:28px;box-shadow:0 20px 60px #0008}
+.brand{display:flex;align-items:center;gap:10px;margin-bottom:18px}.brand img{width:36px;height:36px;border-radius:10px}.brand b{font-size:19px}
+.card h1{margin:0 0 4px;font-size:21px}.card p{margin:0 0 16px;color:var(--sub);font-size:15px}
+#g{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:13px;border-radius:12px;border:0;background:#fff;color:#1d2433;font:700 15px system-ui;cursor:pointer}
+#g:disabled{opacity:.6;cursor:default}#g svg{width:20px;height:20px}#e{color:#ff9a8a;min-height:1.2em;margin-top:12px;font-size:14px}
+#pw button,#dev button{border:0;border-radius:8px;background:#3d7bff;color:#fff;font:600 15px system-ui;cursor:pointer}small{color:var(--sub)}
+</style></head>
+<body>
+<div class="card" id="signin">
+  <div class="brand"><img src="/brand/palverse-logo-192.webp" alt=""><b>Palverse</b></div>
+  <h1>Sign in</h1><p>To your Palverse workspace.</p>
+  <button id="g" disabled><svg viewBox="0 0 48 48"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-7.9l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>Sign in with Google</button>
+  <div id="e"></div>
+</div>
+<script type="module">
+const E = t => document.getElementById('e').textContent = t;
+const getCfg = () => fetch('/api/auth/config', { cache: 'no-store' }).then(r => r.json()).catch(() => ({}));
+let cfg = await getCfg(); if (!(cfg.firebase && cfg.firebase.apiKey)) { await new Promise(r => setTimeout(r, 1500)); cfg = await getCfg(); }  // v194: one retry
+const g = document.getElementById('g'); const QS = new URLSearchParams(location.search), SW = QS.has('switch');
+const NX = /^\/oauth\/authorize\?[^\\]*$/.test(QS.get('next') || '') ? QS.get('next') : '/';  // v200: back to the MCP sign-in (same site only)
+if (QS.has('out')) E('✅ You have been logged out.'); if (SW) E('Choose the account to log in with.');
+if (cfg.password) {  // email + password accounts (no Google needed); invited people set theirs from the link they were given
+  const f = document.createElement('form'); f.id = 'pw'; f.style.marginTop = '12px';
+  f.innerHTML = '<input type="email" name="email" required autocomplete="username" placeholder="Email" style="padding:9px;border-radius:8px;border:1px solid #ccc;width:100%;margin-bottom:8px">'
+    + '<input type="password" name="password" required autocomplete="current-password" placeholder="Password" style="padding:9px;border-radius:8px;border:1px solid #ccc;width:100%;margin-bottom:8px">'
+    + '<button style="padding:9px 14px;width:100%">Sign in</button><p><small>Forgot your password? Ask your workspace owner for a new link.</small></p>';
+  g.after(f); if (!(cfg.firebase && cfg.firebase.apiKey)) g.style.display = 'none';
+  f.onsubmit = async ev => { ev.preventDefault(); E('');
+    const r = await fetch('/api/auth/password', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: f.email.value, password: f.password.value }) });
+    const j = await r.json().catch(() => ({})); if (r.ok) location.replace(NX); else E(j.error || 'Sign-in refused'); };
+}
+if (cfg.devLogin) {  // local development (PV_DEV_LOGIN=1, localhost only): sign in as any email that has a workspace
+  const f = document.createElement('form'); f.id = 'dev'; f.style.marginTop = '12px';
+  f.innerHTML = '<input type="email" name="email" required placeholder="owner@example.com" style="padding:8px;border-radius:8px;border:1px solid #ccc;width:60%"> <button style="padding:8px 14px">Dev sign-in</button><p><small>Local development: no Google needed.</small></p>';
+  g.after(f); if (!(cfg.firebase && cfg.firebase.apiKey)) g.style.display = 'none';
+  f.onsubmit = async ev => { ev.preventDefault(); E('');
+    const r = await fetch('/api/auth/dev', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email: f.email.value }) });
+    const j = await r.json().catch(() => ({})); if (r.ok) location.replace(NX); else E(j.error || 'Sign-in refused'); };
+}
+try {
+  const V = '10.12.2', B = `https://www.gstatic.com/firebasejs/${V}/`;
+  if (!(cfg.firebase && cfg.firebase.apiKey)) throw (cfg.devLogin || cfg.password ? 'done' : new Error('no firebase config'));  // password or dev sign-in instead
+  const imp = u => import(u).catch(() => new Promise(r => setTimeout(r, 1200)).then(() => import(u)));  // v194: retry once (flaky mobile networks)
+  const { initializeApp } = await imp(B + 'firebase-app.js');
+  const { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signOut } = await imp(B + 'firebase-auth.js');
+  const app = initializeApp(cfg.firebase); const auth = getAuth(app);
+  const finish = async res => { const idToken = await res.user.getIdToken();
+    const r = await fetch('/api/auth/firebase', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ idToken }) });
+    const j = await r.json().catch(() => ({})); await signOut(auth).catch(() => {});
+    if (r.ok) location.replace(NX); else E(j.error || 'Sign-in refused'); };
+  const rr = await getRedirectResult(auth).catch(() => null); if (rr && rr.user) { await finish(rr); throw 'done'; }  // v194: back from the redirect fallback
+  import(B + 'firebase-analytics.js').then(m => m.isSupported().then(ok => ok && m.getAnalytics(app))).catch(() => {});
+  await signOut(auth).catch(() => {}); g.disabled = false; if (SW) g.focus();
+  g.onclick = async () => { E(''); g.disabled = true;
+    try { const pr = new GoogleAuthProvider(); pr.setCustomParameters({ prompt: 'select_account' });
+      let res; try { res = await signInWithPopup(auth, pr); }
+      catch (pe) { if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment', 'auth/web-storage-unsupported', 'auth/cancelled-popup-request'].includes(pe.code)) { await signInWithRedirect(auth, pr); return; } throw pe; }  // v194: popup blocked (iOS/private) -> full-page redirect
+      await finish(res);
+    } catch (er) { E(er.code == 'auth/operation-not-allowed' ? 'Google sign-in is not enabled yet for this site.' : er.code == 'auth/unauthorized-domain' ? 'This domain is not authorised for Google sign-in yet.' : er.code == 'auth/popup-closed-by-user' ? '' : (er.message || 'Sign-in failed')); }
+    g.disabled = false; };
+} catch (er) { if (er !== 'done') { E('Google sign-in could not load. Check your connection and tap to retry.'); const t = document.getElementById('e'); t.style.cursor = 'pointer'; t.onclick = () => location.reload(); } }
+</script></body></html>

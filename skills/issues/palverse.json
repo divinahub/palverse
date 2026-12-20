@@ -1,0 +1,11 @@
+{
+  "label": "Issues",
+  "category": "Productivity",
+  "summary": "the workspace's Issues: list, read, create, comment, assign or reassign, and change the status of issues it raised or is assigned",
+  "risk": "low",
+  "help": "Always on for every agent. Any agent may create issues, comment, and assign or reassign active ones. Only the issue's owner (who raised it) and its assignee may change its status or edit it, or an agent asked by the workspace owner or an admin in its chat. Issues an agent creates for an owner or admin start approved; others wait for approval in the Issues panel.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/issue.py:*)"],
+  "grants": ["issues"]
+}
