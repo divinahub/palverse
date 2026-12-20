@@ -4,7 +4,7 @@ import {byGroup, filterBarHTML, matches, BAR_CSS} from './tool-groups.mjs';
 import {openDesktop} from './desktopview.js';
 import {groupedModelSelect, bindModelHints} from './model-groups.mjs';
 import {workspaceBox, openFolder, runImport, freshFiles, filesCss, FOLDER, openText, saveText, renameEntry, deleteEntry} from './workspacefiles.js';
-const sessionBrain = b => b?.type === 'claude_code' || (b?.type === 'codex' && b.id && !b.local);
+const sessionBrain = b => b?.type === 'claude_code' || b?.type === 'fireworks' || (b?.type === 'codex' && b.id && !b.local);  // Fireworks AI: Claude Code on a Fireworks model, same tools (staff_wiring.py)
 // Per-staff Telegram channel and CLI brain settings.
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const api = async (method, path = '', body) => {
