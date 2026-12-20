@@ -1,2 +1,0 @@
-{ "name": "palverse-wa", "version": "112.0.0", "private": true, "type": "module", "main": "server.mjs",
-  "dependencies": { "baileys": "7.0.0-rc14", "qrcode": "1.5.4", "pino": "9.6.0" } }

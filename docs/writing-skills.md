@@ -44,7 +44,7 @@ Run `python3 {dir}/weather.py <city>`. It prints today and the next 3 days. Say 
 ```bash
 python3 sitebuilder/service/skills.py skills      # validates every skill; yours must not be listed as invalid
 ```
-Then run the agent host locally (`dev/remote_agents_dev.py` or `dev/skills_sandbox.py`) and try it with an agent.
+Then run Palverse locally (`docker compose up`, see the README: "Run locally") and try it with an agent.
 
 ## 5. Send it
 Open a pull request with the folder and a short description of what it does and what it calls. Say in `help` if it costs money

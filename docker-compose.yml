@@ -70,8 +70,8 @@ services:
   seed:  # demo data: the owner's workspace, its agents and some office activity (safe to run again)
     image: palverse-api-dev
     environment: *api-env
-    volumes: [./dev:/dev-scripts:ro, secrets:/secrets:ro]
-    command: ["python", "/dev-scripts/seed.py"]
+    volumes: [./deploy/seed.py:/seed.py:ro, secrets:/secrets:ro]
+    command: ["python", "/seed.py"]
     depends_on:
       api: {condition: service_healthy}
 

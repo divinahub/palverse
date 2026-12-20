@@ -117,7 +117,6 @@ domains, and put the web config in `firebase-config.json`. Restrict the web API 
 | File storage on Cloudflare R2 | `r2.json` `{account_id, access_key_id, secret_access_key, bucket}` (none: local folder `PV_FILES_DIR`) |
 | Agent mailboxes | `mail/mailboxes.json`, `mail/oauth.json`, `mail/default.json` — see docs/mailboxes.md |
 | Public media host | `PV_MEDIA_URL` and a `/media` mount |
-| Telegram, WhatsApp, Zalo, Facebook readers | `tg.json`, `telegram-api.env`, `wa.json`, `zalo.json`, `facebook.json` and their services (`tg/`, `wa/`, `zalo/`, `fb/`) — see docs/channels.md |
 | Customer Insights | `insights.json` and the `insights/` service |
 | Buffer (social posts) | `buffer.json` |
 | Key metrics | `PV_METRICS_FILE` (default `metrics.json`), written by your own metrics job |
