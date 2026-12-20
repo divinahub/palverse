@@ -6,5 +6,5 @@ PyJWT==2.15.1
 cryptography==51.0.1
 Pillow==13.0.0
 edge-tts==7.3.1
-boto3==1.44.23
+boto3==1.45.2
 anthropic==2.22.0
