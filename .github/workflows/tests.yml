@@ -10,7 +10,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: '3.12', cache: pip, cache-dependency-path: 'api-py/requirements*.txt'}
       - name: ffmpeg and fonts
         run: sudo apt-get update -q && sudo apt-get install -yq --no-install-recommends ffmpeg fonts-noto-core
@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with: {python-version: '3.12', cache: pip}
       - run: pip install -r sitebuilder/service/requirements.txt -r api-py/requirements-dev.txt
       - run: pytest -q sitebuilder/service/tests
