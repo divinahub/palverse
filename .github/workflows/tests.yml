@@ -63,7 +63,7 @@ jobs:
             -d "{\"token\":\"$PV_SETUP_TOKEN\",\"email\":\"owner@example.com\",\"password\":\"a long test password\",\"workspace\":\"CI Co\"}"
           curl -fsS -c jar2 -X POST http://127.0.0.1:8080/api/auth/password -H 'content-type: application/json' \
             -d '{"email":"owner@example.com","password":"a long test password"}'
-          curl -fsS -b jar2 http://127.0.0.1:8080/api/onboarding | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['show'] and len(d['agents'])==4, d; print('onboarding ok')"
+          curl -fsS -b jar2 http://127.0.0.1:8080/api/onboarding | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['show'] and len(d['agents'])==1 and d['agents'][0]['id']==d['boss'], d; print('onboarding ok')"
       - name: the bundle's agent is connected; palverse.io's own pages are not served
         run: |
           curl -fsS -b jar2 http://127.0.0.1:8080/api/onboarding | python3 -c "import sys,json; d=json.load(sys.stdin); assert d['agent_host'], d"
