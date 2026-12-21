@@ -232,11 +232,57 @@ async def test_team_lead_only():
     assert (await AM.team_api(A, Req(), '/api/agent/team/other/telegram', 'POST', tok('alex-t1'))).status_code == 404
 
 
+async def test_password_link():
+    """A password the agent must type: any chat member may ask; the agent gets only sec_…; Remote Chrome or the computer types it."""
+    A = app()
+    told = []
+    async def tell(A2, d, text): told.append(text)
+    AM.tell_chat = tell
+    assert (await AM.manage_api(A, Req({}), '/api/agent/manage/secret', 'POST', tok('mia', 'member'))).status_code == 400  # a label is needed
+    r = await AM.manage_api(A, Req({'label': 'Shopee sign-in <b>'}), '/api/agent/manage/secret', 'POST', tok('mia', 'member'))
+    j = json.loads(r.body)
+    sid, path = j['secret'], j['url'][len('https://palverse.io'):]
+    assert r.status_code == 201 and sid == j['id'] and '--secret ' + sid in j['note']
+    try: await AM.secret_value(A, 't1', 'mia', sid); assert False
+    except AM.ManageError as e: assert e.code == 409  # not entered yet
+    page = await AM.secret_page(A, Req(), path, 'GET')
+    assert b'Password for Shopee sign-in b' in page.body and b'type="password"' in page.body and b'30 minutes' in page.body
+    assert (await AM.secret_page(A, Req(b'value='), path, 'POST')).status_code == 400  # empty: asked again
+    r = await AM.secret_page(A, Req(b'value=S3cret%21pass'), path, 'POST')
+    assert r.status_code == 200 and b'received' in r.body
+    assert told and 'S3cret' not in told[-1] and 'received' in told[-1]
+    assert await AM.secret_value(A, 't1', 'mia', sid) == ('S3cret!pass', 'Shopee sign-in b')
+    for t, st in (('t1', 'alex-t1'), ('t2', 'mia')):  # another agent or workspace cannot use it
+        try: await AM.secret_value(A, t, st, sid); assert False
+        except AM.ManageError as e: assert e.code == 404
+    v = json.loads((await AM.manage_api(A, Req(), f'/api/agent/manage/links/{sid}', 'GET', tok('mia'))).body)
+    assert v['status'] == 'done' and 'S3cret' not in json.dumps(v) and 'value_enc' not in v
+    rec = await AM.links(A).find_one({'id': sid})
+    left = (rec['expire_at'].replace(tzinfo=AM.datetime.timezone.utc) - AM.utc()).total_seconds()
+    assert 25 * 60 < left <= 30 * 60  # deleted (TTL) after 30 minutes, not a day
+    # the paired computer: the job holds only the id; the password goes into what /api/device/next hands over
+    import devices as DV
+    job = {'id': 'dj_000000000001', 'tenant_id': 't1', 'staff': 'mia', 'kind': 'type', 'args': {'secret': sid, 'secret_label': 'x'}}
+    await DV.jobs(A).insert_one(dict(job))
+    payload = {'id': job['id'], 'kind': 'type', 'args': dict(job['args'])}
+    assert await DV.fill_secret(A, job, payload) and payload['args'] == {'text': 'S3cret!pass'}
+    assert (await DV.jobs(A).find_one({'id': job['id']}))['args'] == {'secret': sid, 'secret_label': 'x'}  # stored: the id only
+    lc = {'id': 'dj_000000000002', 'tenant_id': 't1', 'staff': 'mia', 'kind': 'local_chrome', 'args': {'path': '/x/input', 'body': {'kind': 'type', 'secret': sid}}}
+    payload = {'args': lc['args']}
+    assert await DV.fill_secret(A, lc, payload) and payload['args']['body'] == {'kind': 'type', 'text': 'S3cret!pass'} and lc['args']['body']['secret'] == sid
+    assert DV.summary('type', {'secret': sid, 'secret_label': 'Shopee sign-in'}) == 'type the password for Shopee sign-in'
+    await AM.links(A).update_one({'id': sid}, {'$set': {'expire_at': AM.utc(-1)}})
+    bad = {**job, 'id': 'dj_000000000003'}; await DV.jobs(A).insert_one(dict(bad))
+    assert not await DV.fill_secret(A, bad, {'args': dict(bad['args'])})  # expired: the job fails instead of typing
+    assert (await DV.jobs(A).find_one({'id': bad['id']}))['status'] == 'failed'
+
+
 async def main():
     test_redact()
     await test_secure_link_mcp()
     await test_roles_and_shell()
     await test_team_lead_only()
+    await test_password_link()
     await test_workspace_skills()
     await test_github_skills()
     await test_skill_packs()

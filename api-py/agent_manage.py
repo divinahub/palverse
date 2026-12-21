@@ -4,6 +4,8 @@ docs/agent-self-service.md. Set 2026-12-09.
 Credentials never pass through a chat (whose messages Palverse logs and the agent's session keeps): the agent asks Palverse
 for a one-time secure input link, the person types the key on that page, Palverse stores it encrypted where the tool needs
 it, and the agent only learns "connected". Keys pasted into a chat anyway are cut out before anything stores or reads them.
+A password the agent must type for a task (a website's sign-in, the computer's login) comes the same way (kind 'password'): the
+agent gets only its id (sec_…), and Remote Chrome or the paired computer types it (secret_value) without the agent seeing it.
 """
 import asyncio, datetime, hashlib, html, json, re, secrets, time, urllib.parse
 
@@ -14,6 +16,7 @@ LINK_TTL_S = 30 * 60                  # a secure input link works for 30 minutes
 DONE_KEEP_S = 24 * 3600               # its status (never the secret) is kept a day for the agent to check
 MAX_TRIES = 5                         # wrong keys before the link closes
 MAX_OPEN = 10                         # open links per workspace
+SECRET_USE_S = 30 * 60                # a password entered for a task: typed by the agent's tools for 30 minutes, then deleted
 
 
 def now_ms(): return int(time.time() * 1000)
@@ -64,7 +67,7 @@ async def scrub(A, wire, ch, msg):
         except Exception: pass
     note = ('🔒 That message looked like it held a password or API key, so I ' + ('deleted it from this chat and ' if deleted else '')
             + 'did not keep or read the key.' + ('' if deleted else ' Please delete that message yourself.')
-            + ' Never paste keys here: ask me to connect the tool and I will send you a secure one-time link for the key.')
+            + ' Never paste keys or passwords here: ask me for a secure link and type it there (for a tool, or a password I need to sign in).')
     try: await ch.send(A, wire, msg.chat_id, note)
     except Exception as e: print('agent_manage: scrub note failed', type(e).__name__, flush=True)
     return msg
@@ -93,6 +96,7 @@ def form_of(A, d):
         return f'Mailbox for {d.get("label") or "the agent"}', [('provider', 'Mail provider', 'select', True, [(p, v['label']) for p, v in TA.MAIL_PROVIDERS.items() if p != 'custom']),
                                                                 ('address', 'Email address', 'email', True, None), ('password', 'Password or app password', 'password', True, None)]
     if k == 'telegram': return f'Telegram bot for {d.get("label") or "the agent"}', [('token', 'Bot token from @BotFather', 'password', True, None)]
+    if k == 'password': return f'Password for {d.get("label") or "a sign-in"}', [('value', 'Password or code', 'password', True, None)]
     raise ManageError(400, 'unknown link')
 
 
@@ -161,8 +165,10 @@ def form_html(A, d, err=''):
                    for n, lbl, typ, req, opts in fields)
     return ((f'<p class="err">{e(err)}</p>' if err else '') + f'<p>Your Palverse agent asked for this for {e(d["chat"].get("by") or "you")}.</p>'
             f'<form method=post>{rows}<button>Save securely</button></form>'
-            '<small>The key goes only to Palverse, is stored encrypted and is used by your workspace\'s tools. It is not shown in the chat, '
-            'not given to the agent and not kept in any history. This link works once.</small>')
+            + ('<small>Palverse keeps it encrypted for 30 minutes and types it for your agent where it signs in. It is not shown in the chat, '
+               'not given to the agent and not kept in any history; after 30 minutes it is deleted. This link works once.</small>' if d['kind'] == 'password' else
+               '<small>The key goes only to Palverse, is stored encrypted and is used by your workspace\'s tools. It is not shown in the chat, '
+               'not given to the agent and not kept in any history. This link works once.</small>'))
 
 
 async def saved_page(A, d, note):
@@ -206,7 +212,8 @@ async def secret_page(A, req, p, method):
         return page(A, title, form_html(A, d, msg), 400)
     finally:
         body.clear()  # the plain key is not kept in this process beyond the request
-    await links(A).update_one({'id': d['id']}, {'$set': {'status': 'done', 'result': note['text'], 'done': now_ms(), 'expire_at': utc(DONE_KEEP_S)}})
+    keep = SECRET_USE_S if d['kind'] == 'password' else DONE_KEEP_S  # the expiry deletes the record, and with it a password's ciphertext
+    await links(A).update_one({'id': d['id']}, {'$set': {'status': 'done', 'result': note['text'], 'done': now_ms(), 'expire_at': utc(keep)}})
     await tell_chat(A, d, '✅ ' + note['text'] + ' (entered on the secure page; the key is not in this chat).')
     return await saved_page(A, d, note)
 
@@ -250,7 +257,26 @@ async def apply_link(A, d, body):
         link = f'https://t.me/{user}?start={code}' if user and code else ''
         return {'text': f'Telegram bot @{user} connected to {d.get("label") or d["target"]}',
                 'html': (f'<p>Open <a href="{html.escape(link)}">@{html.escape(user)}</a> in Telegram and press Start to link your chat (within 30 minutes).</p>' if link else '')}
+    if k == 'password':
+        value = body.get('value') or ''
+        if not value or len(value) > 500: raise ManageError(400, 'Type the password (up to 500 characters).')
+        sealed = A.enc_key(value)
+        if not sealed: raise ManageError(503, 'Palverse cannot store it securely right now.')
+        await links(A).update_one({'id': d['id']}, {'$set': {'value_enc': sealed}})
+        return {'text': f'Password for {d.get("label") or "the sign-in"} received: your agent can use it for 30 minutes'}
     raise ManageError(400, 'unknown link')
+
+
+async def secret_value(A, T, staff, sid):
+    """-> (the password a person entered for this agent (kind 'password', id sec_…), its label), or ManageError. For the tools
+    that type it (Remote Chrome, the paired computer): never returned to the agent, a chat or a log."""
+    if not isinstance(sid, str) or not re.fullmatch(r'sec_[0-9a-f]{12}', sid): raise ManageError(400, 'secret: send the id of a password link (sec_…)')
+    d = await links(A).find_one({'id': sid, 'tenant_id': T, 'staff': staff, 'kind': 'password'})
+    if not d or expired(d): raise ManageError(404, f'{sid} is not a password for you, or it expired (30 minutes): ask for a new link')
+    if d['status'] != 'done' or not d.get('value_enc'): raise ManageError(409, f'{sid}: the person has not entered the password yet')
+    value = A.dec_key(d['value_enc'])
+    if not value: raise ManageError(503, 'Palverse cannot read that password: ask for a new link')
+    return value, d.get('label') or 'a sign-in'
 
 
 # ---------------------------------------------------------------- calling Agent Settings for an agent
@@ -508,6 +534,12 @@ async def manage_api(A, req, p, method, tok):
             if t == 'email': return J(201, await new_link(A, tok, 'email', staff, SW.staff_name(A, staff)))
             if t == 'llm': return J(201, await new_link(A, tok, 'llm', '', 'AI key'))
             raise ManageError(400, f'{t} has nothing to connect from a chat (see the ☰ menu → Connectors)')
+        if sub == '/secret' and method == 'POST':  # a password or code the agent must type for this task (anyone in the chat)
+            label = re.sub(r'[\x00-\x1f<>]', '', str(o.get('label') or '')).strip()[:80]
+            if not label: raise ManageError(400, 'label: say what the password is for, e.g. "Shopee sign-in for shop@example.com"')
+            r = await new_link(A, tok, 'password', '', label)
+            return J(201, {**r, 'secret': r['id'], 'note': 'Send the person this link to type the password. When `link ' + r['id'] + '` says done, '
+                           'type it with `type … --secret ' + r['id'] + '` (Remote Chrome or the computer). You never see it; it works for 30 minutes.'})
         if sub == '/mcp' and method == 'POST':
             who = admin_only(tok, 'add MCP servers')
             auth = o.get('auth') or 'none'

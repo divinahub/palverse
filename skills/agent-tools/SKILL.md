@@ -17,6 +17,7 @@ Run `python3 {dir}/manage.py <command>`.
 | `mcp-test ID` | Check a server and list its tools |
 | `mcp-delete ID` | Remove a server from the whole workspace (every agent loses it) |
 | `connect TOOL` | Connect an account: `airtable`, `supabase`, `buffer`, `speech`, `email` (your mailbox), `llm` (an AI key for the Brain Pool) → secure link; `drive` → Google sign-in link |
+| `secret "LABEL"` | A password or code you must type for this task (a website's sign-in, the computer's login) → secure link. LABEL says what it is for, e.g. `Shopee sign-in for shop@example.com` |
 | `link ID` | Whether a secure link (`sec_…`) was used: pending / done / failed / expired |
 
 ## Rules
@@ -25,6 +26,10 @@ Run `python3 {dir}/manage.py <command>`.
   command and send the person the secure link it prints: they type the key on that page, Palverse stores it encrypted, and
   the chat shows "✅ … connected" when it is done. If someone pastes a key in the chat anyway, Palverse removes it before you
   see it (`[secret removed]`); tell them to use the link instead.
+- **A password you must type** (sign in to a website in Remote Chrome, unlock or sign in on their computer): run `secret "LABEL"`,
+  send the person the link, and wait until `link sec_…` says done. Then type it with `chrome.py type <id> --secret sec_…` or
+  `desktop.py type DEVICE --secret sec_…`: Palverse types it, you never see it. It works for 30 minutes; after that ask for a new link.
+  Never say you cannot sign in because of a password: this is how you get one.
 - Only the workspace owner or an admin can change tools, MCP servers or connections (Palverse checks; others get an error).
   Anyone may ask what you can do (`status`).
 - Before a change, say what you will switch on, add or remove and get a "yes". Deleting an MCP server affects every agent:

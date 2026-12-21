@@ -115,13 +115,23 @@ function claudeList() {
   return `<div class="box"><div class="row"><b class="grow">Agent sessions</b><button data-refresh title="Refresh">↻</button><button class="ok" data-new-claude>＋ New</button></div>${filter}${ours || `<p class="muted">${st.range === 'all' && !st.fTen && !st.fAgent ? 'No sessions yet.' : 'No sessions match these filters.'}</p>`}</div>
     ${WS ? '' : `<div class="box"><b>Other Claude Code on the host</b><small> (read-only)</small>${host || '<p class="muted">None running.</p>'}</div>`}`;
 }
+// Links in escaped text: [label](https://…) and bare https://… URLs (a secure link an agent sends, a page it found). Trailing
+// punctuation and escaped quotes stay outside the link; code spans are never linked (md splits them off first).
+const URL_TAIL = /((?:[.,;:!?)\]]|&(?:quot|#39|gt|lt|amp);)+)$/;
+function linkify(h) {
+  const a = (href, label) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+  return h.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s<]+)/g, (m, label, href, bare) => {
+    if (href) return a(href, label);
+    const tail = (bare.match(URL_TAIL) || ['', ''])[1], url = bare.slice(0, bare.length - tail.length);
+    return url.length > 8 ? a(url, url) + tail : m;
+  });
+}
 // Simple Markdown for Claude's replies: code blocks, inline code, bold, headings, bullet and numbered lists, links.
 export function md(text) {  // also Chat's replies (agentchat.js)
   const blocks = String(text ?? '').split(/```/);
   return blocks.map((b, i) => {
     if (i % 2) return `<pre class="cc-code">${esc(b.replace(/^[a-z0-9_-]*\n/i, ''))}</pre>`;
-    const inline = t => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>')
-      .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+    const inline = t => esc(t).split(/(`[^`]+`)/).map((p, k) => k % 2 ? `<code>${p.slice(1, -1)}</code>` : linkify(p.replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>'))).join('');
     let html = '', list = '', rows = [];
     const flushT = () => { if (!rows.length) return; const cells = r => r.replace(/^\s*\||\|\s*$/g, '').split('|').map(c => c.trim());
       const body = rows.filter(r => !/^\s*\|?\s*:?-{2,}/.test(r)), [h, ...rest] = body;

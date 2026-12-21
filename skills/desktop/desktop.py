@@ -15,7 +15,7 @@ PALVERSE_API. Each action waits for the computer (the person may first answer a 
   desktop.py screen DEVICE                                    screen size (points), mouse position, front app
   desktop.py click DEVICE X Y [--right] [--double]            X Y in the screenshot's pixels (= screen points)
   desktop.py move DEVICE X Y | drag DEVICE X Y X2 Y2 | scroll DEVICE LINES [--at X Y]   (LINES > 0 = up, < 0 = down)
-  desktop.py type DEVICE "TEXT" | key DEVICE COMBO (enter, esc, tab, cmd+c, cmd+shift+t …; cmd = Ctrl on Windows)
+  desktop.py type DEVICE "TEXT" | type DEVICE --secret sec_… | key DEVICE COMBO (enter, esc, tab, cmd+c, cmd+shift+t …; cmd = Ctrl on Windows)
   desktop.py open DEVICE --app "Google Chrome" | --url https://…
 """
 import argparse, base64, json, os, sys, time, urllib.error, urllib.request
@@ -84,16 +84,17 @@ def main():
     p = sub.add_parser('drag'); p.add_argument('device')
     for n in ('x', 'y', 'x2', 'y2'): p.add_argument(n, type=float)
     p = sub.add_parser('scroll'); p.add_argument('device'); p.add_argument('lines', type=int); p.add_argument('--at', nargs=2, type=float)
-    p = sub.add_parser('type'); p.add_argument('device'); p.add_argument('text')
+    p = sub.add_parser('type'); p.add_argument('device'); p.add_argument('text', nargs='?'); p.add_argument('--secret', help='sec_… from a password link: Palverse types it, you never see it')
     p = sub.add_parser('key'); p.add_argument('device'); p.add_argument('keys')
     p = sub.add_parser('open'); p.add_argument('device'); g = p.add_mutually_exclusive_group(required=True); g.add_argument('--app'); g.add_argument('--url')
     a = ap.parse_args()
     ctl = {'click': lambda: ('click', {'x': a.x, 'y': a.y, 'button': 'right' if a.right else 'left', 'double': a.double}),
            'move': lambda: ('move', {'x': a.x, 'y': a.y}), 'drag': lambda: ('drag', {'x': a.x, 'y': a.y, 'x2': a.x2, 'y2': a.y2}),
            'scroll': lambda: ('scroll', {'dy': a.lines, **({'x': a.at[0], 'y': a.at[1]} if a.at else {})}),
-           'type': lambda: ('type', {'text': a.text}), 'key': lambda: ('key', {'keys': a.keys}),
+           'type': lambda: ('type', {'secret': a.secret} if a.secret else {'text': a.text}), 'key': lambda: ('key', {'keys': a.keys}),
            'open': lambda: ('open', {'app': a.app} if a.app else {'url': a.url}), 'screen': lambda: ('screen', {})}
     if a.cmd in ctl:
+        if a.cmd == 'type' and bool(a.text) == bool(a.secret): fail('type: give the text, or --secret sec_… (not both)')
         kind, args = ctl[a.cmd]()
         print(json.dumps(job(a.device, kind, args), ensure_ascii=False))
         if a.cmd not in ('screen',): print('Take a screenshot to check the result before the next step.')

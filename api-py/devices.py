@@ -97,6 +97,7 @@ def summary(kind, args):
     if kind == 'move': return f'move the mouse to {xy(args)}'
     if kind == 'drag': return f"drag from {xy(args)} to {xy(args, 'x2', 'y2')}"
     if kind == 'scroll': return f"scroll {args.get('dy') or 0} lines" + (f" at {xy(args)}" if args.get('x') is not None else '')
+    if kind == 'type' and args.get('secret'): return f"type the password for {str(args.get('secret_label') or 'a sign-in')[:80]}"
     if kind == 'type': t = str(args.get('text') or ''); return f'type “{t[:120]}”' + ('…' if len(t) > 120 else '')
     if kind == 'key': return f"press {str(args.get('keys') or '')[:40]}"
     if kind == 'open': return f"open {str(args.get('app') or args.get('url') or '')[:200]}"
@@ -169,6 +170,22 @@ async def local_job(A, d, tenant, staff, kind, args, timeout):
         return 504, {'error': 'The paired Palverse Agent did not finish in time.'}
     finally:
         await jobs(A).delete_one({'id': ident})
+
+
+async def fill_secret(A, j, payload):
+    """A job that types a password from a secure link carries only its id (sec_…) in the database; the password goes into the
+    payload handed to the computer now and is never stored. -> False when it can no longer be typed (the job is failed)."""
+    args = payload.get('args') if isinstance(payload.get('args'), dict) else {}
+    holder = args.get('body') if j.get('kind') == 'local_chrome' and isinstance(args.get('body'), dict) else args
+    if not holder.get('secret'): return True
+    import agent_manage as AM
+    try: value, _ = await AM.secret_value(A, j['tenant_id'], j['staff'], holder['secret'])
+    except AM.ManageError as e:
+        await jobs(A).update_one({'id': j['id']}, {'$set': {'status': 'failed', 'error': str(e)}})
+        return False
+    holder = dict(holder); holder.pop('secret'); holder.pop('secret_label', None); holder['text'] = value
+    payload['args'] = {**args, 'body': holder} if j.get('kind') == 'local_chrome' else holder
+    return True
 
 
 # ---------------------------------------------------------------- the computer (no login: its own device token)
@@ -253,6 +270,7 @@ async def device_api(A, req, p, method):
                     continue
             if j:
                 payload = {k: j.get(k) for k in ('id', 'kind', 'args', 'staff_name', 'by', 'summary', 'deadline')}
+                if not await fill_secret(A, j, payload): continue
                 if j.get('owner') and j.get('terminal'):
                     if not current.get('terminal_sessions'):
                         await jobs(A).update_one({'id': j['id']}, {'$set': {'status': 'failed', 'error': 'Terminal unavailable. Reopen the CLI.'}})
@@ -319,6 +337,11 @@ async def agent_api(A, req, p, method, tok):
             args = {'url': url, 'screenshot': args.get('screenshot') is True}
         elif browser and kind != 'info':
             return J(409, {'error': 'Remote Chrome devices accept browser jobs only.'})
+        if kind == 'type' and 'secret' in args:  # a password from a secure link: only its id is queued (filled in by /api/device/next)
+            import agent_manage as AM
+            try: _, label = await AM.secret_value(A, T, staff, args['secret'])
+            except AM.ManageError as e: return J(e.code, {'error': str(e)})
+            args = {'secret': args['secret'], 'secret_label': label}
         b = next((x for x in A.BOTS if x['id'] == staff), None) or {}
         who = (b.get('staffList') or [{}])[0].get('name') or b.get('name') or staff  # the person's name, shown in the dialog on the computer
         j = {'id': 'dj_' + secrets.token_hex(6), 'tenant_id': T, 'device': d['id'], 'staff': staff, 'staff_name': who,
