@@ -4,7 +4,7 @@
 Telegram or in the app, and watch them at their desks as they work. Each agent runs on an AI "brain" with your own account, and
 gets tools ("skills") such as email, a browser, your apps and your own MCP servers.
 
-![Palverse office](site/brand/og-image.jpg)
+![Alex, Luna, Max and Emma working in the Palverse AI Team Office](site/brand/office-scene.jpg)
 
 - **A 3D office** (Three.js): every agent is a character that shows what it is doing, live.
 - **Agents that work in your chats:** link a Telegram bot to an agent; it answers, runs automations and reports back.
