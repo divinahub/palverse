@@ -19,7 +19,7 @@ import { applyManager, bindOwnerEditor, clientLabel, membersCSS, ownerCSS, rende
 import * as MB from './metricsbar.js';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { robotLayout, robotOverview, paintWall } from './robot-office.mjs';
+import { robotLayout, robotOverview, paintWall, officeOwnerFor } from './robot-office.mjs';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
@@ -188,7 +188,7 @@ load().then(async data => { fillUI(data); window.__pvSplashOk && window.__pvSpla
   STYLE = 'cartoon';  // Robot Office uses the animated robot rig in every edition.
   try { init(data, A); } catch (e) { console.error(e); fail(String(e && e.message || e)); }
   const es = new EventSource('./api/stream');
-  const layoutKey = d => d.bots.map(b => [b.id, !!b.default, !!b.staffList?.length].join(':')).sort().join(',');
+  const layoutKey = d => d.bots.map(b => [b.id, !!b.default, !!b.office_owner, !!b.staffList?.length].join(':')).sort().join(',');
   const ids0 = layoutKey(data); let rl = null;
   es.addEventListener('metrics', () => { loadMetrics(); window.__pvKM && window.__pvKM(); });
   es.addEventListener('activity', e => { const d = JSON.parse(e.data); if (layoutKey(d) != ids0 && !rl) { rl = setTimeout(() => location.reload(), 600); } fillUI(d); hooks.activity && hooks.activity(d); });
@@ -202,7 +202,7 @@ const ROBOT_ROOM = true;
 const THEME = 'night', THPV = false;
 THN.night = ['Robot Office', 'office'];
 const officeBots = ROBOT_ROOM ? data.bots.filter(b => b.staffList?.length) : [];
-const officeOwner = officeBots.find(b => b.default) || officeBots.find(b => b.id === 'brain');
+const officeOwner = officeOwnerFor(officeBots);
 const layout = ROBOT_ROOM ? robotLayout(officeBots.length - Number(!!officeOwner)) : null;
 function clampRoom() {
   ctl.target.x = THREE.MathUtils.clamp(ctl.target.x,-12,12);
@@ -731,10 +731,12 @@ if (BEACH) {} else if (WS == 'room') {
     const haze=g.createLinearGradient(0,h*.55,0,h); haze.addColorStop(0,'#5886e000'); haze.addColorStop(1,'#5886e0bb');
     g.fillStyle=haze; g.fillRect(0,0,w,h);
   });
-  screen(depth,8,-12.45,4,center,Math.PI/2,city);
+  const windows = new THREE.Group();
+  S.add(windows);
+  windows.add(screen(depth,8,-12.45,4,center,Math.PI/2,city));
   const panes = Math.ceil(depth/4);
-  for (let i=0;i<=panes;i++) box(.18,8,.18,'#182d61',-12.36,4,-8+i*depth/panes);
-  for (const y of [.35,7.9]) box(.2,.17,depth,'#182d61',-12.36,y,center);
+  for (let i=0;i<=panes;i++) box(.18,8,.18,'#182d61',-12.36,4,-8+i*depth/panes,windows);
+  for (const y of [.35,7.9]) box(.2,.17,depth,'#182d61',-12.36,y,center,windows);
 
   // Keep the right wall opaque independently of the glass opacity control.
   const navy = cv(16,900,(g,w,h) => {
@@ -756,7 +758,10 @@ if (BEACH) {} else if (WS == 'room') {
   S.add(rightWall);
   // Hide the entire slab, including its edges, from outside the room.
   const innerX = rightWall.position.x - rightWall.geometry.parameters.width / 2;
-  const syncWall = () => { rightWall.visible = cam.position.x < innerX; };
+  const syncWall = () => {
+    rightWall.visible = cam.position.x < innerX;
+    windows.visible = cam.position.x > -12.36;
+  };
   ctl.addEventListener("change", syncWall);
   syncWall();
   // the board shows the workspace's 5 most recent Issues (live: redrawn when the Issues load)

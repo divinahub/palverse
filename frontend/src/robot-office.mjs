@@ -1,3 +1,9 @@
+// A legacy workspace can designate a seat without changing agent permissions.
+export function officeOwnerFor(bots) {
+  return bots.find(b => b.office_owner) || bots.find(b => b.default) ||
+    bots.find(b => b.id === 'brain') || bots[0];
+}
+
 // Reserve one seat even when a workspace has no designated Business Owner.
 export function robotLayout(staffCount) {
   const rows = Math.floor(staffCount / 5);
