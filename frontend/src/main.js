@@ -294,6 +294,7 @@ window.__pvPB = personBlock; // v89: wizard preview
 let ROBO = null; function roboParts() { if (ROBO) return ROBO; const bx = (w, h, d) => new RoundedBoxGeometry(w * PXU, h * PXU, d * PXU, 3, Math.min(w,h,d) * .4 * PXU);
   return ROBO = { mat: { white: new THREE.MeshStandardMaterial({ color: '#f3f7fc', roughness: .4, metalness: .05 }), grey: new THREE.MeshStandardMaterial({ color: '#d7e0ea', roughness: .5 }),
       dark: new THREE.MeshStandardMaterial({ color: '#0b1222', roughness: .3, metalness: .2 }), eye: new THREE.MeshBasicMaterial({ color: '#7fe9ff' }), chest: new THREE.MeshBasicMaterial({ color: '#4fb3ff' }),
+      ownerRing: new THREE.MeshStandardMaterial({ color: '#a34bff', emissive: '#8425ed', emissiveIntensity: .8, roughness: .3 }),
       ring: new THREE.MeshStandardMaterial({ color: '#2f7cff', emissive: '#1a5ce6', emissiveIntensity: .8, roughness: .3 }) },
     geo: { leg: bx(4, 12, 4), body: bx(8, 12, 4), arm: bx(4, 12, 4), head: bx(12, 10, 8), foot: bx(4, 2, 4.2), visor: bx(9.6, 6, 1.8), eye: bx(1.15, 1.8, .55), smile: bx(2.2, .35, .15), chest: bx(2.2, 1.2, .2),
       ring: new THREE.TorusGeometry(2.3 * PXU, .45 * PXU, 8, 20) } }; }
@@ -308,7 +309,7 @@ function personRobot(color, st, grey, seed) { const R = roboParts(), M = R.mat, 
   head.scale.setScalar(1.2);
   add(head, G.smile, M.ring, 0, 9.8, 0).rotation.z = Math.PI / 2;
   const antenna = add(head, new THREE.SphereGeometry(.052, 12, 8), new THREE.MeshBasicMaterial({color: statusCol[st] || '#66ddff'}), 0, 11, 0);
-  [-6, 6].forEach(x => { const r = new THREE.Mesh(G.ring, M.ring); r.rotation.y = Math.PI / 2; r.position.set(x * PXU, 4 * PXU, 0); head.add(r); });  // headphone rings
+  [-6, 6].forEach(x => { const r = new THREE.Mesh(G.ring, seed?.owner ? M.ownerRing : M.ring); r.rotation.y = Math.PI / 2; r.position.set(x * PXU, 4 * PXU, 0); head.add(r); });  // headphone rings
   g.userData.blk = { rig, ll, rl, la, ra, head, ph: 0, sit: 0, w: 0 };
   g.userData.statusLight = antenna; S.add(g); return g; }
 window.__pvPersonRobot = personRobot;
@@ -590,7 +591,7 @@ function setDestOld(o, to) { if (WS != 'office' || !officeRooms.length) { o.targ
     else { if (ra) { pts.push(inn(ra), out(ra)); if (ra.row == 0) pts.push(P(side(ra.x), -11.5), P(side(ra.x), .8)); }
       if (rb) { if (rb.row == 0) pts.push(P(side(rb.x), .8), P(side(rb.x), -11.5)); pts.push(out(rb), inn(rb)); } } }
   pts.push(to); o.target = pts.shift(); o.path = pts; }
-function mkStaff(b, s, k, real, hx, hz) { const p = person(real && b.status != 'inactive' ? (SHIRT[b.id] || b.color) : '#8c8c8c', b.status, !real || b.status == 'inactive', { name: cleanName(s.name), k }); const dot0 = p.userData.statusLight || p.children[p.children.length - 1]; if (!real) { dot0.visible = false; dummyN++; }
+function mkStaff(b, s, k, real, hx, hz) { const p = person(real && b.status != 'inactive' ? (SHIRT[b.id] || b.color) : '#8c8c8c', b.status, !real || b.status == 'inactive', { name: cleanName(s.name), k, owner: b === officeOwner }); const dot0 = p.userData.statusLight || p.children[p.children.length - 1]; if (!real) { dot0.visible = false; dummyN++; }
   if (real) { /* chest badge removed v28 */
     const nt = nameTag(cleanName(s.name), b.color); nt.center.set(.5, .06); nt.position.y = ROBOT_ROOM ? 2.22 : REAL ? 2.02 : 2.1; p.add(nt);
     if (b.id == 'grok') { const lg = new THREE.Sprite(grokMat.clone()); lg.scale.set(.5, .5, 1); lg.position.y = 3.05; lg.renderOrder = 2; p.add(lg); tagSpr.push([lg, .5, .5, 30]); } }
@@ -782,8 +783,12 @@ if (BEACH) {} else if (WS == 'room') {
       const y=99+i*34;
       g.fillStyle=done(d)?'#56ff91':d.status==='rejected'?'#ff8499':'#81cfff';
       g.fillText(done(d)?'✓':'•',28,y);
+      g.fillStyle = d.status === 'approved' ? '#56ff91' : d.status === 'rejected' ? '#ff8499' : '#fff';
       g.fillText(ISTL[d.status] || d.status || '',365,y,120);
-      g.fillStyle='white'; g.fillText('#'+d.id+' '+(d.title || '').slice(0,32),56,y,295);
+      g.fillStyle = '#fff';
+      const title = '#'+d.id+' '+(d.title || '').slice(0,32);
+      g.fillText(title,56,y,295);
+      if (d.status === 'closed') g.fillRect(56,y-8,Math.min(295,g.measureText(title).width),2);
     });
     if (recent.length) {
       g.fillStyle='#375181'; g.fillRect(28,260,376,13);

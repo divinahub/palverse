@@ -1,6 +1,7 @@
 // Agents → Chat (workspace owner/admin): talk to one of your agents, in a window that looks like the computer terminal
 // (computerterminal.js). It works like the agent's Telegram chat (api-py/app_chat.py): the same commands (/help, /new, /stop,
 // /status, /automations…), tools and automations, which report back here. Send, Stop, 🗑 = /new.
+import { chatTurn } from './chat-progress.mjs';
 import { statusHTML } from './turnstatus.mjs';
 import { md, timeline, ccCss } from './remoteagents.js';  // Chat looks as Sessions: the session's steps, tool calls, replies  // – ready │ model │ tokens │ context │ ✓ 3s
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -30,6 +31,10 @@ const css = `#agc{position:fixed;inset:0;z-index:96;background:#000a;display:gri
 #agc .cmd.live:after{background:none;border:1px solid #888}
 #agc textarea{background:transparent;border:0;box-shadow:none;outline:none;color:#f1f1f1;caret-color:#82efb3;font:inherit;padding:0;margin:0;min-height:1.52em;max-height:35dvh;field-sizing:content;resize:none;flex:1;min-width:0}
 #agc .output{white-space:pre-wrap;color:#ccc;margin-bottom:14px}#agc .fail{color:#ff8585;white-space:pre-wrap;margin-bottom:14px}
+#agc .progress{margin:6px 0 10px}
+#agc .progress>summary{cursor:pointer;color:#aabbd1;font:13px system-ui;padding:5px 0;width:fit-content}
+#agc .progress>summary:hover{color:white}
+#agc .progress[open]>summary{margin-bottom:8px}
 #agc .info{color:#aaa;font-size:13px;margin-bottom:14px}#agc .time{color:#f6db70;margin-bottom:14px}
 #agc footer{border-top:1px solid #383838;padding-block:10px;color:#bbb}#agc footer .copy{margin-left:auto}
 #agc footer .run{background:#95e5b6;color:#10291b;font-weight:600;padding-inline:16px}#agc footer .stop{background:#5a2a2a;color:#ffd6d6}
@@ -46,13 +51,26 @@ function byTurn(events, extra, turn, one) {  // each turn's steps, then the chat
   for (const e of events) { if (e.kind === 'prompt' || !chunks.length) chunks.push({ ts: e.kind === 'prompt' ? (e.ts || 0) * 1000 : 0, ev: [] }); chunks.at(-1).ev.push(e); }
   const before = extra.filter(m => (m.ts || 0) < chunks[0].ts).map(one).join('');
   return before + chunks.map((c, i) => { const next = i + 1 < chunks.length ? chunks[i + 1].ts : Infinity;
-    return turn(c.ev, i === chunks.length - 1) + extra.filter(m => (m.ts || 0) >= c.ts && (m.ts || 0) < next).map(one).join(''); }).join('');
+    return turn(c.ev, i === chunks.length - 1, i) + extra.filter(m => (m.ts || 0) >= c.ts && (m.ts || 0) < next).map(one).join(''); }).join('');
 }
 function render() {
   const a = cur(), log = st.log || [], me = st.me || 'you';
   const extra = st.events?.length ? log.filter(m => m.r === 'file' || (m.r === 'out' && !m.m) || m.r === 'error') : null;  // with the steps: only files, notices and errors from the chat log
-  const lines = st.events?.length ? byTurn(st.events, extra, (ev, last) => `<div class="cc">${timeline(ev, last && st.busy, a ? a.name : 'agent', me, { model: st.meta?.model || '' })}</div>`, one)
-    : log.map(m => one(m)).join('');
+  // Capture open disclosures before polling replaces the conversation DOM.
+  const expanded = new Set(Array.from(root.querySelectorAll('details[data-progress][open]'), el => el.dataset.progress));
+  const lines = st.events?.length ? byTurn(st.events, extra, (events, last, index) => {
+    const live = last && st.busy;
+    const { prompt, progress, answer, result } = chatTurn(events, live);
+    const key = JSON.stringify([st.staff, st.sid, prompt?.turn ?? index]);
+    const steps = progress.filter(e => e.kind !== 'tool_result').length || progress.length;
+    const label = live ? 'Working…' : 'Progress';
+    const details = progress.length ? `<details class="progress" data-progress="${esc(key)}"${expanded.has(key) ? ' open' : ''}>
+      <summary>${label} · ${steps} step${steps === 1 ? '' : 's'}</summary>
+      ${timeline(progress, false, '', me, { model: st.meta?.model || '' })}</details>` : live ? '<div class="info">Working…</div>' : '';
+    return `<div class="cc">${prompt ? timeline([prompt], false, '', me) : ''}
+      <div class="cc-who ai">${esc(a?.name || 'agent')}</div>${details}
+      ${answer ? result?.error ? `<div class="fail">${esc(answer)}</div>` : `<div class="cc-text">${md(answer)}</div>` : ''}</div>`;
+  }, one) : log.map(m => one(m)).join('');
   function one(m) { return m.r === 'user'
     ? `<div class="cc-who">${esc(m.by || me)}</div><div class="cc-user">${esc(m.t)}</div>`
     : `<div class="cc-who ai">${esc(a ? a.name : 'agent')}</div>${m.r === 'file'

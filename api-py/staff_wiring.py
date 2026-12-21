@@ -69,6 +69,75 @@ def tg_call(token, method, params=None, timeout=20, *, upload=None):
     return d.get('result')
 
 
+class TelegramProgress:
+    """One Telegram turn. Only fixed, user-facing labels leave the session."""
+    ACTIONS = {
+        'bash': 'Running a command', 'shell': 'Running a command',
+        'read': 'Reading a file', 'write': 'Writing a file', 'edit': 'Editing a file',
+        'edit files': 'Updating files', 'glob': 'Finding files', 'grep': 'Searching files',
+        'websearch': 'Searching the web', 'web search': 'Searching the web',
+        'webfetch': 'Reading a web page', 'skill': 'Loading a skill',
+        'agent': 'Working with another agent', 'task': 'Working with another agent',
+    }
+
+    def __init__(self, token, chat):
+        self.token, self.chat = token, chat
+        self.number = 0
+        self.ids = []
+        self.pending = []
+        self.sender = None
+
+    def update(self, events):
+        # The first poll includes the entire session, including earlier turns.
+        start = next((i + 1 for i in range(len(events)-1, -1, -1)
+                      if events[i].get('kind') in ('prompt', 'result')), 0)
+        for event in events[start:]:
+            kind = event.get('kind')
+            if kind == 'thinking':
+                label = 'Planning the next step'
+            elif kind == 'tool':
+                label = self.ACTIONS.get(str(event.get('name')).lower(), 'Using a connected tool')
+            else:
+                continue
+            self.number += 1
+            self.pending.append(f'{self.number}. {label}')
+        if self.pending and (self.sender is None or self.sender.done()):
+            self.sender = asyncio.create_task(self._send())
+
+    async def _send(self):
+        # Coalesce events from one poll, keeping Telegram I/O off the brain's polling path.
+        while self.pending:
+            batch, self.pending = self.pending[:60], self.pending[60:]
+            try:
+                msg = await asyncio.to_thread(tg_call, self.token(), 'sendMessage', {
+                    'chat_id': self.chat, 'disable_notification': True,
+                    'text': '⏳ In progress\n' + '\n'.join(batch)}, 5)
+                self.ids.append(msg['message_id'])
+            except Exception:
+                # Progress is best effort. A failed notification must not fail the turn.
+                return
+
+    async def clear(self):
+        self.pending.clear()
+        if self.sender:
+            await self.sender  # include a send that was in flight when the reply arrived
+        for start in range(0, len(self.ids), 100):
+            batch = self.ids[start:start + 100]
+            if len(batch) > 1:
+                try:
+                    await asyncio.to_thread(tg_call, self.token(), 'deleteMessages',
+                                            {'chat_id': self.chat, 'message_ids': batch}, 5)
+                    continue
+                except Exception:
+                    pass  # Fall back to individual deletion on older bot servers.
+            for mid in batch:
+                try:
+                    await asyncio.to_thread(tg_call, self.token(), 'deleteMessage',
+                                            {'chat_id': self.chat, 'message_id': mid}, 5)
+                except Exception as exc:
+                    print('Telegram progress cleanup', type(exc).__name__, flush=True)
+
+
 class TelegramBot:
     type, label = 'telegram_bot', 'Telegram bot'
     help = 'Create a bot with @BotFather, paste its token here, then open the bot in Telegram and send the link code.'
@@ -398,8 +467,11 @@ class SessionBrain(CLIBrain):
             await asyncio.sleep(ctx.get('poll_s', 2.5))
             code, d = await RAG.remote(A, 'GET', f'/claude/{sid}?after={after}', None, 30)
             if code != 200: raise WiringError(502, d.get('error') or 'Lost the Agent session.')
-            after = d.get('next', after)
-            for e in d.get('events', []):
+            events = d.get('events') or []
+            after = d.get('next', after + len(events))
+            if d['session']['status'] == 'running' and ctx.get('progress'):
+                ctx['progress'].update(events)
+            for e in events:
                 if e.get('kind') == 'result':  # tokens of this turn, for the reply's footer; model and context for the status line (Chat)
                     last = e; ctx['usage'] = e.get('usage'); ctx['turn'] = {k: e[k] for k in ('model', 'window', 'context', 'ms') if e.get(k)}
             s = d['session']
@@ -1594,6 +1666,9 @@ async def work(A, wire, ch, br, ctx):
     # this chat's own history: kept by Palverse, so a new brain or a lost session still knows the conversation
     ctx.setdefault('recent', ((await C(A).find_one({'wid': wire['id'], 'chat_id': chat}, {'_id': 0, 'log': 1})) or {}).get('log') or [])
     started = time.time()
+    progress = None
+    if isinstance(ch, TelegramBot):
+        progress = ctx['progress'] = TelegramProgress(lambda: ch.token(A, wire), chat)
     try:
         reply = await asyncio.wait_for(br.run(A, ctx), RUN_TIMEOUT + 60)
         try: await brain_outcome(A, wire)
@@ -1631,6 +1706,9 @@ async def work(A, wire, ch, br, ctx):
         tick.cancel()
         await C(A).update_one({'wid': wire['id'], 'chat_id': chat}, {'$set': {'busy': False, 'last_at': now_ms(), 'state': ctx['state']}})
         RUNS.pop((wire['id'], chat), None); RUN_CTX.pop((wire['id'], chat), None)
+        if progress:
+            ctx.pop('progress', None)
+            await progress.clear()
         if ctx.get('rotate_from'):
             try:
                 if note := await rotate_note(A, T, ctx['rotate_from']): await ch.send(A, wire, chat, note)
