@@ -18,6 +18,8 @@ import { initOnboarding } from './onboarding.js';
 import { applyManager, bindOwnerEditor, clientLabel, membersCSS, ownerCSS, renderMembers, staffOwnerLine } from './staff-owner.mjs';  // v238
 import * as MB from './metricsbar.js';
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { robotLayout, robotOverview, paintWall } from './robot-office.mjs';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
@@ -102,6 +104,7 @@ const dt = ts => new Date(ts).toLocaleString('en-GB', { timeZone: 'Asia/Saigon',
 const iapi = (m, u, b) => fetch(u, { method: m, credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status); return j; });
 async function loadIssues() { try { const [a, v] = await Promise.all([iapi('GET', './api/issues'), iapi('GET', './api/versions')]); IS.list = a.issues; IS.versions = v.versions; IS.n = IS.list.filter(x => x.status == 'proposed').length; IS.tot = IS.list.filter(x => !['closed', 'rejected', 'released'].includes(x.status)).length; } catch (e) { IS.n = null; IS.tot = null; }
   issChipUpd();
+  if (window.__pvRobotBoard) window.__pvRobotBoard();  // the Robot room's board follows the Issues
   if (ip.style.display == 'block') renderIP(); }
 const opts = (arr, sel, none) => (none ? `<option value="">${none}</option>` : '') + arr.map(([v, l]) => `<option value="${esc(v)}"${v == sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
 const botOpts = sel => opts(IBOTS.map(b => [b.id, b.name]), sel, 'assignee…');
@@ -182,14 +185,10 @@ let lastIL = 0; function fillUI(data) { IBOTS = data.bots; IARCH = data.archived
   const stEl = document.getElementById('stats'); if (stEl) stEl.innerHTML = `<span class="chip">Bots ${data.bots.length}</span> <span class="chip">Tasks today ${T.tasksToday}</span> <span class="chip">Msgs today ${T.messagesToday}</span> <span class="chip">Alerts ${T.alerts}</span>`;
   document.getElementById('items').innerHTML = data.feed.length ? data.feed.map(f => `<div class="item pvlk"><i>${hhmm(f.ts)}</i> <b style="color:${byId[f.bot]?.color}">${esc(byId[f.bot]?.name || f.bot)}</b> <i>${esc(f.type)}</i><br>${esc(f.text)}</div>`).join('') : '<div class="item"><i>No bot events yet. Events appear here live when bots report them.</i></div>'; }
 load().then(async data => { fillUI(data); window.__pvSplashOk && window.__pvSplashOk('data'); let A = null; try { window.PV_ME0 = await Promise.race([window.PV_MEP, new Promise(r => setTimeout(r, 4000))]); } catch (e) {}
-  { const ts = window.PV_ME0 && window.PV_ME0.tenant && window.PV_ME0.tenant.settings; if (!STYLE_SET && ts && STN[ts.style]) STYLE = ts.style; } // v97: workspace default character style
-  if (window.PV_ME0 && window.PV_ME0.edition == 'self') STYLE = 'cartoon';  // the public edition: always blocky characters
-  try { const md = await Promise.race([fetch('./api/models', { credentials: 'same-origin' }).then(r => r.json()), new Promise(r => setTimeout(() => r(null), 3000))]);  // who looks male or female
-    if (md) { const g = Object.fromEntries((md.models || []).map(m => [m.id, m.gender])); window.PV_GENDER = Object.fromEntries(Object.entries(md.assign || {}).map(([k, v]) => [k, g[v]])); } } catch (e) {}
-  if (STYLE == 'realistic') { try { A = await preload(); } catch (e) { console.warn('realistic assets failed', e); notice('Realistic style could not load, showing cartoon.'); } }
+  STYLE = 'cartoon';  // Robot Office uses the animated robot rig in every edition.
   try { init(data, A); } catch (e) { console.error(e); fail(String(e && e.message || e)); }
   const es = new EventSource('./api/stream');
-  const layoutKey = d => d.bots.map(b => b.id).sort().join(',');
+  const layoutKey = d => d.bots.map(b => [b.id, !!b.default, !!b.staffList?.length].join(':')).sort().join(',');
   const ids0 = layoutKey(data); let rl = null;
   es.addEventListener('metrics', () => { loadMetrics(); window.__pvKM && window.__pvKM(); });
   es.addEventListener('activity', e => { const d = JSON.parse(e.data); if (layoutKey(d) != ids0 && !rl) { rl = setTimeout(() => location.reload(), 600); } fillUI(d); hooks.activity && hooks.activity(d); });
@@ -199,23 +198,31 @@ load().then(async data => { fillUI(data); window.__pvSplashOk && window.__pvSpla
 }).catch(e => { console.error(e); fail('Could not load data: ' + e.message); });
 function init(data, A) {
 const REAL = !!A;
-// v85: 6 workspace styles (themes); each maps onto an existing layout (room / office / resort) so grid + pathfinding stay the same
-let THEME = null, THPV = false; { const m = /theme=(\w+)/.exec(location.hash); if (m && THN[m[1]]) { THEME = m[1]; THPV = true; } const w = /ws=(\w+)/.exec(location.hash); if (!THEME && w && OLD2TH[w[1]]) { THEME = OLD2TH[w[1]]; THPV = true; } }
-const TS0 = (window.PV_ME0 && window.PV_ME0.tenant && window.PV_ME0.tenant.settings) || {};
-if (!THEME && THN[TS0.theme]) THEME = TS0.theme;
-if (!THEME) { let lw = null; try { lw = localStorage.getItem('pv-ws'); } catch (e) {} THEME = OLD2TH[lw] || OLD2TH[TS0.ws] || 'beach'; }
-const FIXED = !!(window.PV_ME0 && window.PV_ME0.edition == 'self'); if (FIXED) { THEME = 'zen'; THPV = false; }  // the public edition: always the Zen Garden
+const ROBOT_ROOM = true;
+const THEME = 'night', THPV = false;
+THN.night = ['Robot Office', 'office'];
+const officeBots = ROBOT_ROOM ? data.bots.filter(b => b.staffList?.length) : [];
+const officeOwner = officeBots.find(b => b.default) || officeBots.find(b => b.id === 'brain');
+const layout = ROBOT_ROOM ? robotLayout(officeBots.length - Number(!!officeOwner)) : null;
+function clampRoom() {
+  ctl.target.x = THREE.MathUtils.clamp(ctl.target.x,-12,12);
+  ctl.target.z = THREE.MathUtils.clamp(ctl.target.z,-8,layout.front);
+  cam.position.y = Math.max(cam.position.y,2.4);
+}
 const WS = THN[THEME][1], RS = WS == 'resort';
-const THP = { cozy: { fl: '#b07a4b', wl: '#7a4a2a', ce: '#6e4a2e' }, modern: { fl: '#f1f0ed', wl: '#7d838b', ce: '#fbfbfa' }, executive: { fl: '#4a3021', wl: '#6a4428', ce: '#3a2b20' }, cyber: { fl: '#16131e', wl: '#3c4258', ce: '#171329' }, zen: { fl: '#d2b48c', wl: '#eee6d3', ce: '#f4efe4' }, beach: { fl: '#eadfc8', wl: '#fbf8f1', ce: '#f4f4f0' } }[THEME];
+const THP = { cozy: { fl: '#b07a4b', wl: '#7a4a2a', ce: '#6e4a2e' }, modern: { fl: '#f1f0ed', wl: '#7d838b', ce: '#fbfbfa' }, executive: { fl: '#4a3021', wl: '#6a4428', ce: '#3a2b20' }, cyber: { fl: '#16131e', wl: '#3c4258', ce: '#171329' }, zen: { fl: '#d2b48c', wl: '#eee6d3', ce: '#f4efe4' }, beach: { fl: '#eadfc8', wl: '#fbf8f1', ce: '#f4f4f0' }, night: { fl: '#3b2a22', wl: '#1d2747', ce: '#141b33' } }[THEME];
 const mobile = Math.min(innerWidth, innerHeight) < 700;
 const app = document.getElementById('app');
 const R = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' }); const ANI = Math.min(8, R.capabilities.getMaxAnisotropy());
 const PRS = [2, 1.5, 1.25].concat(mobile ? [] : [1]).filter(x => x < Math.min(devicePixelRatio, 2)); PRS.unshift(Math.min(devicePixelRatio, 2)); let prI = 0; R.setPixelRatio(PRS[0]); R.setSize(innerWidth, innerHeight);
 R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap; if (REAL) { R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.0; } app.appendChild(R.domElement);
 const S = new THREE.Scene(); S.background = new THREE.Color('#8fd3f4'); S.fog = new THREE.Fog('#bfe6f7', 90, 200);
-const cam = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.1, 900);
+const cam = new THREE.PerspectiveCamera(ROBOT_ROOM && !mobile ? 40 : 50, innerWidth / innerHeight, 0.1, 900);
 const ctl = new OrbitControls(cam, R.domElement); ctl.enableDamping = true; ctl.maxPolarAngle = 1.32; ctl.minDistance = 8; ctl.maxDistance = 110; ctl.enablePan = true;
+if (ROBOT_ROOM) { ctl.minDistance = 4; ctl.maxPolarAngle = Math.PI / 2; }
 const HEMI = new THREE.HemisphereLight('#fff6e0', '#e8c890', 1.1); S.add(HEMI);
+if (ROBOT_ROOM) { HEMI.intensity = 2.45; HEMI.groundColor.set('#ced8ff');
+  const key = new THREE.DirectionalLight('#fffaff',1.45); key.position.set(-6,8,4); S.add(key); HEMI.color.set('#c9d6ff'); }  // cooler night light
 const sun = new THREE.DirectionalLight('#fff1d0', 2.2); sun.position.set(25, 40, 15); sun.castShadow = true;
 { const ms = REAL ? (mobile ? 512 : 1024) : mobile ? 1024 : 2048; sun.shadow.mapSize.set(ms, ms); } Object.assign(sun.shadow.camera, { left: -40, right: 40, top: 40, bottom: -40 }); S.add(sun);
 const M = c => new THREE.MeshStandardMaterial({ color: c, roughness: .85 });
@@ -283,6 +290,28 @@ function personBlock(color, st, grey, seed) { const g = new THREE.Group(); const
   g.userData.blk = { rig, ll, rl, la, ra, head, ph: 0, sit: 0, w: 0 };
   const dot = new THREE.Mesh(new THREE.BoxGeometry(.16, .16, .16), new THREE.MeshBasicMaterial({ color: statusCol[st] || '#fff' })); dot.position.y = 1.98; g.add(dot); S.add(g); return g; }
 window.__pvPB = personBlock; // v89: wizard preview
+// Robot Office: robot characters in the night office, same rig and animations as Blocky.
+let ROBO = null; function roboParts() { if (ROBO) return ROBO; const bx = (w, h, d) => new RoundedBoxGeometry(w * PXU, h * PXU, d * PXU, 3, Math.min(w,h,d) * .4 * PXU);
+  return ROBO = { mat: { white: new THREE.MeshStandardMaterial({ color: '#f3f7fc', roughness: .4, metalness: .05 }), grey: new THREE.MeshStandardMaterial({ color: '#d7e0ea', roughness: .5 }),
+      dark: new THREE.MeshStandardMaterial({ color: '#0b1222', roughness: .3, metalness: .2 }), eye: new THREE.MeshBasicMaterial({ color: '#7fe9ff' }), chest: new THREE.MeshBasicMaterial({ color: '#4fb3ff' }),
+      ring: new THREE.MeshStandardMaterial({ color: '#2f7cff', emissive: '#1a5ce6', emissiveIntensity: .8, roughness: .3 }) },
+    geo: { leg: bx(4, 12, 4), body: bx(8, 12, 4), arm: bx(4, 12, 4), head: bx(12, 10, 8), foot: bx(4, 2, 4.2), visor: bx(9.6, 6, 1.8), eye: bx(1.15, 1.8, .55), smile: bx(2.2, .35, .15), chest: bx(2.2, 1.2, .2),
+      ring: new THREE.TorusGeometry(2.3 * PXU, .45 * PXU, 8, 20) } }; }
+function personRobot(color, st, grey, seed) { const R = roboParts(), M = R.mat, G = R.geo; const g = new THREE.Group(); const rig = new THREE.Group(); g.add(rig);
+  const part = (geo, mat, x, y, z, pv) => { const pg = new THREE.Group(); pg.position.set(x * PXU, y * PXU, z * PXU); const ms = new THREE.Mesh(geo, mat); ms.position.y = pv * PXU; ms.castShadow = true; pg.add(ms); rig.add(pg); return pg; };
+  const ll = part(G.leg, M.grey, 2, 12, 0, -6), rl = part(G.leg, M.grey, -2, 12, 0, -6), body = part(G.body, M.white, 0, 12, 0, 6), la = part(G.arm, M.white, 6, 24, 0, -5), ra = part(G.arm, M.white, -6, 24, 0, -5), head = part(G.head, M.white, 0, 24, 0, 4);
+  la.children[0].position.y = -5 * PXU; ra.children[0].position.y = -5 * PXU; la.position.y = ra.position.y = 23 * PXU;
+  const add = (pg, geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x * PXU, y * PXU, z * PXU); pg.add(m); return m; };
+  add(ll, G.foot, M.dark, 0, -11, .1); add(rl, G.foot, M.dark, 0, -11, .1);                       // feet
+  add(body, G.chest, M.chest, 0, 7.2, 2.1);                                                      // chest light
+  add(head, G.visor, M.dark, 0, 4.3, 3.65); add(head, G.eye, M.eye, -2.4, 4.6, 4.6); add(head, G.eye, M.eye, 2.4, 4.6, 4.6); add(head, G.smile, M.eye, 0, 3, 4.6); // visor, eyes, smile
+  head.scale.setScalar(1.2);
+  add(head, G.smile, M.ring, 0, 9.8, 0).rotation.z = Math.PI / 2;
+  const antenna = add(head, new THREE.SphereGeometry(.052, 12, 8), new THREE.MeshBasicMaterial({color: statusCol[st] || '#66ddff'}), 0, 11, 0);
+  [-6, 6].forEach(x => { const r = new THREE.Mesh(G.ring, M.ring); r.rotation.y = Math.PI / 2; r.position.set(x * PXU, 4 * PXU, 0); head.add(r); });  // headphone rings
+  g.userData.blk = { rig, ll, rl, la, ra, head, ph: 0, sit: 0, w: 0 };
+  g.userData.statusLight = antenna; S.add(g); return g; }
+window.__pvPersonRobot = personRobot;
 function blkAnim(o, t, dt) { const k = o.g.userData.blk; if (!k || !o.g.visible) return; const walking = !!o.target && !o.swim;
   const sitting = !o.target && !o.swim && o.seated !== false && Math.hypot(o.g.position.x - o.home.x, o.g.position.z - o.home.z) < .3 && (!o.mode || o.mode == 'desk') && o.desk !== false;
   k.w += ((walking ? 1 : 0) - k.w) * Math.min(1, dt * 8); k.sit += ((sitting ? 1 : 0) - k.sit) * Math.min(1, dt * 5); if (walking) k.ph += dt * 9; const sw = Math.sin(k.ph) * .8 * k.w;
@@ -298,6 +327,8 @@ const skyC = document.createElement('canvas'); skyC.width = 4; skyC.height = 256
 const skyT = new THREE.CanvasTexture(skyC); skyT.colorSpace = THREE.SRGBColorSpace;
 const sky = new THREE.Mesh(new THREE.SphereGeometry(400, 24, 16), new THREE.MeshBasicMaterial({ map: skyT, side: THREE.BackSide, fog: false, depthWrite: false })); S.add(sky);
 S.background = new THREE.Color('#fde9c4'); S.fog = new THREE.Fog('#d8eef6', 120, 380); if (BLK) { S.background.set('#9fd3ff'); S.fog = new THREE.Fog('#b9e0ff', 140, 420); }
+if (ROBOT_ROOM) { const nc = document.createElement('canvas'); nc.width = 4; nc.height = 256; const ng = nc.getContext('2d'); const gg = ng.createLinearGradient(0, 0, 0, 256); gg.addColorStop(0, '#070b1f'); gg.addColorStop(.5, '#16235a'); gg.addColorStop(1, '#2a1f4f'); ng.fillStyle = gg; ng.fillRect(0, 0, 4, 256);
+  const nt = new THREE.CanvasTexture(nc); nt.colorSpace = THREE.SRGBColorSpace; sky.material.map = nt; sky.material.needsUpdate = true; S.background.set('#101a40'); S.fog = new THREE.Fog('#1a2350', 22, 58); }  // the empty ground beyond the room fades into the night  // a compact night office: the empty ground fades out early
 const sunM = new THREE.Mesh(BLK ? new THREE.BoxGeometry(22, 22, 1) : new THREE.SphereGeometry(12, 16, 12), new THREE.MeshBasicMaterial({ color: '#fff4c2', fog: false })); sunM.position.set(150, 110, 330); S.add(sunM);
 const cloudM = new THREE.MeshLambertMaterial({ color: '#fff', transparent: true, opacity: .9, fog: false });
 for (let i = 0; i < (mobile ? 6 : 12); i++) { const g = new THREE.Group(); const a = i / 12 * Math.PI * 2 + Math.random();
@@ -412,10 +443,10 @@ const logoTex = {}; function deptLogo(b) { if (logoTex[b.id]) return logoTex[b.i
 const nameMats = {}; function nameTag(name, col) { const c = document.createElement('canvas'); c.width = 512; c.height = 128; const g = c.getContext('2d'); g.scale(2, 2);
   g.font = 'bold 30px system-ui'; let f = 30; while (g.measureText(name).width > 220 && f > 16) { f -= 2; g.font = `bold ${f}px system-ui`; }
   const tw = Math.min(236, g.measureText(name).width + 28), x0 = 128 - tw / 2;
-  g.fillStyle = 'rgba(12,14,18,.9)'; g.beginPath(); g.roundRect(x0, 6, tw, 52, 26); g.fill();
+  g.fillStyle = ROBOT_ROOM ? '#112449ed' : 'rgba(12,14,18,.9)'; g.beginPath(); g.roundRect(x0, 6, tw, 52, ROBOT_ROOM ? 13 : 26); g.fill();
   g.fillStyle = '#fff'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(name, 128, 33);
   const tx = crisp(new THREE.CanvasTexture(c)); const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tx, transparent: true, depthWrite: false, depthTest: false })); s.scale.set(1.3, .325, 1); s.renderOrder = 3; tagSpr.push([s, 1.3, .325, 34]); return s; }
-const tagSpr = []; const TAGPX = 24; // on-screen px height of a name tag (text ~13px)
+const tagSpr = []; const TAGPX = ROBOT_ROOM ? Math.min(38, innerWidth/34) : 24; // on-screen px height of a name tag (text ~13px)
 const cleanName = n => String(n || '').replace(/\s*\(example\)\s*/i, '').trim();
 const logoMats = {}; const logoMat = b => logoMats[b.id] || (logoMats[b.id] = new THREE.MeshBasicMaterial({ map: deptLogo(b), transparent: true }), logoMats[b.id].userData.dept = b, logoMats[b.id]);
 const skMats = {}; const skMat = (m, key, fn) => { const k = m.name + '|' + key; if (skMats[k]) return skMats[k]; const n = m.clone(); fn(n); return skMats[k] = n; };
@@ -432,7 +463,7 @@ function personReal(color, st, grey, seed) { const g = new THREE.Group(); const 
   const clips = A['anm_' + md.id].animations; const mixer = new THREE.AnimationMixer(m); const cl = k => mixer.clipAction(clips.find(a => a.name == k)); const idle = cl(md.animations.idle), walk = cl(md.animations.walk); idle.play(); idle.time = Math.random() * 3; walk.play(); walk.weight = 0; walk.enabled = true;
   g.userData.mx = { mixer, idle, walk, w: 0, bones, m, inf, model: n, sit: 0 };
   const dot = new THREE.Mesh(new THREE.SphereGeometry(.1, 8, 6), new THREE.MeshBasicMaterial({ color: statusCol[st] || '#fff' })); dot.position.y = 2.0; g.add(dot); S.add(g); return g; }
-function person(color, st, grey, seed) { if (REAL) return personReal(color, st, grey, seed); if (BLK) return personBlock(color, st, grey, seed); const g = new THREE.Group();
+function person(color, st, grey, seed) { if (REAL) return personReal(color, st, grey, seed); if (BLK) return (ROBOT_ROOM && typeof personRobot == 'function') ? personRobot(color, st, grey, seed) : personBlock(color, st, grey, seed); const g = new THREE.Group();
   cyl(.28, .32, .9, color, 0, .75, 0, g); const h = new THREE.Mesh(new THREE.SphereGeometry(.24, 12, 10), mat(grey ? '#9a9a9a' : '#f1c27d')); h.position.y = 1.45; h.castShadow = true; g.add(h); if (typeof seed == 'object' && seed && seed.hair) { const hc = new THREE.Mesh(new THREE.SphereGeometry(.26, 12, 8, 0, Math.PI * 2, 0, Math.PI / 2), mat(seed.hair)); hc.position.y = 1.47; g.add(hc); }
   cyl(.1, .1, .5, grey ? '#7d7d7d' : '#333', -.12, .25, 0, g, 5); cyl(.1, .1, .5, grey ? '#7d7d7d' : '#333', .12, .25, 0, g, 5);
   const dot = new THREE.Mesh(new THREE.SphereGeometry(.1, 8, 6), new THREE.MeshBasicMaterial({ color: statusCol[st] || '#fff' })); dot.position.y = 1.9; g.add(dot); S.add(g); return g; }
@@ -449,7 +480,7 @@ if (RS) { rebuildDepartmentRooms = () => ROOMS.forEach((b, i) => { const [x, z] 
     box(1.8, .08, .9, '#e6d2b0', dx, .95 + FY, dz); [-.8, .8].forEach(o => cyl(.05, .05, .85, '#8b5a2b', dx + o, .5 + FY, dz, S, 4));
     box(.8, .5, .05, '#222', dx, 1.3 + FY, dz - .3); box(.75, .44, .02, '#5ec8f2', dx, 1.3 + FY, dz - .27);
     box(.6, .1, .6, '#7a5230', dx, .55 + FY, dz + .8);
-    const real = s._real ?? (k == 0); const p = person(real && b.status != 'inactive' ? (SHIRT[b.id] || b.color) : '#8c8c8c', b.status, !real || b.status == 'inactive', { name: cleanName(s.name), k }); const dot0 = p.children[p.children.length - 1]; if (!real) { dot0.visible = false; dummyN++; }
+    const real = s._real ?? (k == 0); const p = person(real && b.status != 'inactive' ? (SHIRT[b.id] || b.color) : '#8c8c8c', b.status, !real || b.status == 'inactive', { name: cleanName(s.name), k }); const dot0 = p.userData.statusLight || p.children[p.children.length - 1]; if (!real) { dot0.visible = false; dummyN++; }
     if (real) {    /* chest badge removed v28 */
     const nt = nameTag(cleanName(s.name), b.color); nt.center.set(.5, .06); nt.position.y = REAL ? 2.02 : 2.1; p.add(nt);
     if (b.id == 'grok') { const lg = new THREE.Sprite(grokMat.clone()); lg.scale.set(.5, .5, 1); lg.position.y = 3.05; lg.renderOrder = 2; p.add(lg); tagSpr.push([lg, .5, .5, 30]); } } p.position.set(dx, 0, dz + .8); p.rotation.y = Math.PI;
@@ -559,11 +590,11 @@ function setDestOld(o, to) { if (WS != 'office' || !officeRooms.length) { o.targ
     else { if (ra) { pts.push(inn(ra), out(ra)); if (ra.row == 0) pts.push(P(side(ra.x), -11.5), P(side(ra.x), .8)); }
       if (rb) { if (rb.row == 0) pts.push(P(side(rb.x), .8), P(side(rb.x), -11.5)); pts.push(out(rb), inn(rb)); } } }
   pts.push(to); o.target = pts.shift(); o.path = pts; }
-function mkStaff(b, s, k, real, hx, hz) { const p = person(real && b.status != 'inactive' ? (SHIRT[b.id] || b.color) : '#8c8c8c', b.status, !real || b.status == 'inactive', { name: cleanName(s.name), k }); const dot0 = p.children[p.children.length - 1]; if (!real) { dot0.visible = false; dummyN++; }
+function mkStaff(b, s, k, real, hx, hz) { const p = person(real && b.status != 'inactive' ? (SHIRT[b.id] || b.color) : '#8c8c8c', b.status, !real || b.status == 'inactive', { name: cleanName(s.name), k }); const dot0 = p.userData.statusLight || p.children[p.children.length - 1]; if (!real) { dot0.visible = false; dummyN++; }
   if (real) { /* chest badge removed v28 */
-    const nt = nameTag(cleanName(s.name), b.color); nt.center.set(.5, .06); nt.position.y = REAL ? 2.02 : 2.1; p.add(nt);
+    const nt = nameTag(cleanName(s.name), b.color); nt.center.set(.5, .06); nt.position.y = ROBOT_ROOM ? 2.22 : REAL ? 2.02 : 2.1; p.add(nt);
     if (b.id == 'grok') { const lg = new THREE.Sprite(grokMat.clone()); lg.scale.set(.5, .5, 1); lg.position.y = 3.05; lg.renderOrder = 2; p.add(lg); tagSpr.push([lg, .5, .5, 30]); } }
-  p.position.set(hx, 0, hz); p.rotation.y = Math.PI;
+  p.position.set(hx, 0, hz); p.rotation.y = ROBOT_ROOM ? 0 : Math.PI;
   const o = { s, b, real, label: real ? cleanName(s.name) : 'Staff #' + dummyN, g: p, dot: dot0, home: new THREE.Vector3(hx, 0, hz), target: null, t: Math.random() * 20 + 8, phase: Math.random() * 6 }; staff.push(o); p.traverse(m => m.userData.o = o); pickables.push(p); return o; }
 function desk(dx, dz) { box(1.8, .08, .9, '#f2f2f2', dx, .95, dz); [-.8, .8].forEach(o => cyl(.05, .05, .85, '#555', dx + o, .5, dz, S, 4));
   box(.8, .5, .05, '#222', dx, 1.3, dz - .3); box(.75, .44, .02, '#5ec8f2', dx, 1.3, dz - .27); box(.6, .1, .6, '#333', dx, .55, dz + .8); }
@@ -590,6 +621,189 @@ if (BEACH) {} else if (WS == 'room') {
   window.assignSeats = () => { const pr = { alert: 0, busy: 1, online: 2, idle: 3 }; const ord = reals.slice().sort((a, c) => { const ad = a.b.department?.id, cd = c.b.department?.id; return ad || cd ? String(ad || a.b.id).localeCompare(String(cd || c.b.id)) : (pr[a.b.status] ?? 3) - (pr[c.b.status] ?? 3); });
     ord.forEach((o, i) => { const p = i < 5 ? roomSeats[i] : roomSofa[(i - 5) % roomSofa.length]; const nh = new THREE.Vector3(p[0], 0, p[1]); const ch = !o.home.equals(nh); o.home = nh; o.seated = i < 5; if (ch && !o.placed) o.g.position.copy(nh); if (ch && o.placed) o.target = nh.clone(); o.placed = true; }); };
   assignSeats();
+} else if (WS == 'office' && ROBOT_ROOM) {
+  S.fog = null;
+  const depth = layout.front + 8;
+  const center = depth/2 - 8;
+  box(25,.1,depth+2,'#b3bdec',0,.05,center+1);
+  sun.intensity = .85;
+  HEMI.intensity = 1.75;
+  S.background = new THREE.Color('#102044');
+  document.body.classList.add('robot-office');
+  const style = document.createElement('style');
+  style.textContent = `
+    body.robot-office.pvt .bar{background:#07183c!important;border-bottom:1px solid #6888cf66;color:white}
+    body.robot-office.pvt .bar>.mchip,body.robot-office #pvkm>button{background:#20345b;color:white;border-radius:14px}
+    @media(min-width:1050px){
+      body.robot-office.pvt .bar>#robotBrand{display:block!important;font:14px system-ui;white-space:nowrap;padding-right:20px;border-right:1px solid #37517b}
+      #robotBrand b{font-size:21px}
+      body.robot-office.pvt .bar>#pvkm{gap:10px}
+      body.robot-office #pvkm button:not(.add){flex-basis:100px;min-height:46px}
+    }
+  `;
+  document.head.appendChild(style);
+  document.getElementById('pvlogo')?.insertAdjacentHTML('afterend','<span id="robotBrand" style="display:none"><b>Palverse</b><br>AI Team Office</span>');
+  const soft = (parent, w, h, d, color, x, y, z, radius = .06) => {
+    const mesh = new THREE.Mesh(new RoundedBoxGeometry(w,h,d,2,radius), mat(color));
+    mesh.position.set(x,y,z); mesh.castShadow = mesh.receiveShadow = true; parent.add(mesh); return mesh;
+  };
+  const robotDesk = (x,z,executive=false) => {
+    const desk = new THREE.Group(); S.add(desk); desk.position.set(x,0,z);
+    if (executive) {
+      desk.scale.x = 1.25;
+      soft(desk,4.9,.045,4.25,'#ffca72',0,.12,.15);
+      soft(desk,4.79,.045,4.14,'#384f91',0,.13,.15);
+      for (const side of [-1,1]) {
+        soft(desk,.12,.88,3.9,'#586aa2',side*2.4,.55,.15);
+        soft(desk,.14,.06,3.9,'#ffc676',side*2.4,1,.15);
+      }
+    } else soft(desk,4.2,.045,3.1,'#d2dcff',0,.12,.35);
+    soft(desk,2.95,.88,.8,'#565878',0,.55,.86);
+    soft(desk,3.25,.13,1.05,'#ffc491',0,1.04,.83);
+    soft(desk,.94,.98,.22,'#39466c',0,.84,-.43,.1);
+    soft(desk,.9,.14,.8,'#45547c',0,.56,0);
+    soft(desk,.91,.04,.52,'#8999be',.32,1.13,.76);
+    soft(desk,.91,.56,.055,'#354b80',.32,1.41,1.04).rotation.x = .18;
+    soft(desk,.12,.12,.03,'#6ddeff',.32,1.42,1.08);
+    cyl(.14,.11,.24,'#edf2ff',-1,1.22,.8,desk,16);
+    [-1,0,1].forEach(i => { soft(desk,.1,.33,.11,'#76ba37',-1+i*.09,1.43,.8).rotation.z = -i*.65; });
+  };
+  // The owner sits with their back to the logo at z = -8. Furniture stays
+  // in place when the team changes or a department is regrouped.
+  const {owner: ownerSeat, seats: staffSeats} = layout;
+  robotDesk(...ownerSeat,true);
+  staffSeats.forEach(([x,z]) => robotDesk(x,z));
+  rebuildDepartmentRooms = () => {
+    let next = 0;
+    ROOMS.forEach((b,i) => {
+      let first = true;
+      b.staffList.forEach((s,k) => {
+        if (!s._real) return;
+        const seat = s._bot === officeOwner ? ownerSeat : staffSeats[next++];
+        if (!seat) return;
+        const [x,z] = seat;
+        s._bot.pos3 = seat;
+        if (first) {
+          b.pos3 = seat;
+          officeRooms.push({x,z,row:i}); depts.push({b,x,z});
+          first = false;
+        }
+        mkStaff(s._bot,s,k,true,x,z);
+      });
+    });
+  };
+  buildDepartmentScene(rebuildDepartmentRooms);
+  // The overview looks over the desks through an open front.
+  const fill = new THREE.PointLight('#ffeacc',4,12);
+  fill.position.set(0,6,-5); S.add(fill);
+  // decoration, as in the picture: city window, progress board, sign, bookshelves, lamp, rug, sofa, plants
+  const cv = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
+  const screen = (w, h, x, y, z, rotY, tex) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true })); m.position.set(x, y, z); m.rotation.y = rotY; S.add(m); return m; };
+  // A continuous skyline behind the window mullions.
+  screen(25,9,0,4.5,-8,0,cv(3600,1350,paintWall));
+  soft(S,7.7,.14,.56,'#f8bf90',7.45,3.12,-7.68);
+  for (const start of [4.65,7.1]) {
+    for (let i=0;i<5;i++) {
+      soft(S,.19,.76,.32,i%2?'#a9b8eb':'#eef1ff',start+i*.23,3.57,-7.6,.02).rotation.z=i===4?-.24:0;
+    }
+  }
+  cyl(.3,.23,.42,'#faf6ff',10.1,3.4,-7.55,S,20);
+  for (let i=0;i<15;i++) {
+    const a=i*2.4;
+    const leaf=soft(S,.23,.58,.19,i%2?'#7cc940':'#408722',10.1+.42*Math.cos(a),3.75-.035*i,-7.45+.25*Math.sin(a),.09);
+    leaf.rotation.z=a;
+  }
+  const city = cv(2048,832,(g,w,h) => {
+    const sky = g.createLinearGradient(0,0,0,h);
+    sky.addColorStop(0,'#103fa4'); sky.addColorStop(.62,'#397bea'); sky.addColorStop(1,'#749aff');
+    g.fillStyle = sky; g.fillRect(0,0,w,h);
+    for (let layer=0;layer<2;layer++) {
+      for(let x=0;x<w;) {
+        const width=65+Math.random()*95, top=h*(.27+Math.random()*.44+layer*.09);
+        g.fillStyle=layer?'#193e87':'#2858ab'; g.fillRect(x,top,width,h-top);
+        for(let y=top+18;y<h;y+=36) for(let u=x+12;u<x+width-22;u+=30) {
+          g.fillStyle=Math.random()<.12?'#ffcf93':Math.random()<.45?'#4277ce':'#224992';
+          g.fillRect(u,y,18,12);
+        }
+        x+=width+7;
+      }
+    }
+    const haze=g.createLinearGradient(0,h*.55,0,h); haze.addColorStop(0,'#5886e000'); haze.addColorStop(1,'#5886e0bb');
+    g.fillStyle=haze; g.fillRect(0,0,w,h);
+  });
+  screen(depth,8,-12.45,4,center,Math.PI/2,city);
+  const panes = Math.ceil(depth/4);
+  for (let i=0;i<=panes;i++) box(.18,8,.18,'#182d61',-12.36,4,-8+i*depth/panes);
+  for (const y of [.35,7.9]) box(.2,.17,depth,'#182d61',-12.36,y,center);
+
+  // Keep the right wall opaque independently of the glass opacity control.
+  const navy = cv(16,900,(g,w,h) => {
+    const shade = g.createLinearGradient(0,0,0,h);
+    shade.addColorStop(0,'#0e1a39');
+    shade.addColorStop(.35,'#182957');
+    shade.addColorStop(1,'#293f7b');
+    g.fillStyle = shade;
+    g.fillRect(0,0,w,h);
+    g.shadowColor = '#ff9c45';
+    g.shadowBlur = 32;
+    g.fillStyle = '#ffebc6';
+    g.fillRect(-64,144,w+128,6);
+  });
+  const edge = new THREE.MeshBasicMaterial({color:'#14244b'});
+  const inner = new THREE.MeshBasicMaterial({map:navy});
+  const rightWall = new THREE.Mesh(new THREE.BoxGeometry(.5,9,depth), [edge,inner,edge,edge,edge,edge]);
+  rightWall.position.set(12.75,4.5,center);
+  S.add(rightWall);
+  // Hide the entire slab, including its edges, from outside the room.
+  const innerX = rightWall.position.x - rightWall.geometry.parameters.width / 2;
+  const syncWall = () => { rightWall.visible = cam.position.x < innerX; };
+  ctl.addEventListener("change", syncWall);
+  syncWall();
+  // the board shows the workspace's 5 most recent Issues (live: redrawn when the Issues load)
+  const bc = document.createElement('canvas'); bc.width = 512; bc.height = 300; const bt = new THREE.CanvasTexture(bc); bt.colorSpace = THREE.SRGBColorSpace;
+  screen(7.2,4.22,-7.35,5.08,-7.92,0,bt);
+  const drawBoard = () => {
+    const g = bc.getContext('2d'), recent = (IS.list || []).slice(0,5);
+    const done = d => ['approved','closed'].includes(d.status);
+    const progress = recent.length ? recent.filter(done).length/recent.length : 0;
+    g.clearRect(0,0,512,300); g.beginPath(); g.roundRect(5,5,502,290,22);
+    g.fillStyle='#102449'; g.fill(); g.strokeStyle='#55adff'; g.lineWidth=6; g.stroke();
+    g.fillStyle='#56ff91'; g.font='bold 32px system-ui'; g.fillText('✓',26,49);
+    g.fillStyle='white'; g.fillText('Recent Issues',68,49);
+    g.fillStyle='#38527e'; g.fillRect(28,65,456,2);
+    g.font='23px system-ui';
+    if (!recent.length) g.fillText('No issues yet',28,112);
+    recent.forEach((d,i) => {
+      const y=99+i*34;
+      g.fillStyle=done(d)?'#56ff91':d.status==='rejected'?'#ff8499':'#81cfff';
+      g.fillText(done(d)?'✓':'•',28,y);
+      g.fillText(ISTL[d.status] || d.status || '',365,y,120);
+      g.fillStyle='white'; g.fillText('#'+d.id+' '+(d.title || '').slice(0,32),56,y,295);
+    });
+    if (recent.length) {
+      g.fillStyle='#375181'; g.fillRect(28,260,376,13);
+      g.fillStyle='#56ff91'; g.fillRect(28,260,376*progress,13);
+      g.fillStyle='white'; g.fillText(Math.round(progress*100)+'%',420,275);
+    }
+    bt.needsUpdate=true;
+  };
+  window.__pvRobotBoard = drawBoard; drawBoard();
+  // the neon logo on the left wall (robot head, Palverse, AI Team Office), glowing
+  // the neon sign on the left wall: our real logo above the glowing text
+  const neonCv = document.createElement('canvas'); neonCv.width = 768; neonCv.height = 300; const neonTex = new THREE.CanvasTexture(neonCv); neonTex.colorSpace = THREE.SRGBColorSpace;
+  { const g = neonCv.getContext('2d'); g.shadowColor = '#4fd0ff'; g.shadowBlur = 30; g.textAlign = 'center'; g.fillStyle = '#d4f5ff'; g.font = 'bold 84px system-ui'; g.fillText('Palverse', 384, 230); g.fillStyle = '#5fd0ff'; g.font = '44px system-ui'; g.fillText('AI Team Office', 384, 292); neonTex.needsUpdate = true; }
+  { const logo = new Image(); logo.onload = () => { const g = neonCv.getContext('2d'); g.shadowColor = '#4fd0ff'; g.shadowBlur = 24; g.drawImage(logo, 384 - 70, 8, 140, 140); neonTex.needsUpdate = true; }; logo.src = './brand/palverse-logo-512.webp'; }
+  screen(8.5,3.55,0,5.03,-7.91,0,neonTex).material.depthWrite = false;
+  [[-2.48,-6.55],[2.48,-6.55],[-11.65,layout.front-.55],[11.65,layout.front-.55]].forEach(([x,z]) => {
+    cyl(.36,.28,.65,'#eff1ff',x,.42,z,S,24);
+    for(let i=0;i<10;i++) {
+      const a=i*2.4, r=.24+(i%3)*.11;
+      const leaf=new THREE.Mesh(new THREE.SphereGeometry(1,10,8),mat(i%2?'#44942b':'#79bd32'));
+      leaf.scale.set(.17,.74,.052); leaf.position.set(x+r*Math.sin(a),1.16+i%3*.13,z+r*Math.cos(a)); S.add(leaf);
+      leaf.rotation.set(.6,a,0,'YXZ');
+    }
+  });
+  idleSpots = {};  // the Robot staff do not wander: they go back to their desks and sit there
 } else if (WS == 'office') {
   box(56, .1, 40, THP.fl, 0, .05, -2); // floor
   box(56.4, 3.4, .3, THP.wl, 0, 1.7, -22.1); box(.3, 3.4, 40, THP.wl, -28.1, 1.7, -2); box(.3, 3.4, 40, THP.wl, 28.1, 1.7, -2);
@@ -631,6 +845,7 @@ function themeDeco() { const T = THEME, G = new THREE.Group(); G.name = 'themeDe
 
   // v86: each non-beach style gets its own surroundings - drop the shared beach / ocean / jungle / blocky grass
   if (T != 'beach') { S.children.slice(ENV0, ENV1).forEach(o => { if (!o.isLight) S.remove(o); });
+    if (ROBOT_ROOM) return;
     const ctex = (n, draw, rep) => { const c = document.createElement('canvas'); c.width = c.height = n; const g = c.getContext('2d'); draw(g, n); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rep, rep); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = ANI; return t; };
     const GT = { cozy: ctex(64, (g, n) => { g.fillStyle = '#3a2819'; g.fillRect(0, 0, n, n); for (let i = 0; i < 300; i++) { g.fillStyle = Math.random() < .5 ? '#2f2014' : '#45301e'; g.fillRect(Math.random() * n, Math.random() * n, 2, 2); } }, 120),
       modern: ctex(64, (g, n) => { g.fillStyle = '#8e9297'; g.fillRect(0, 0, n, n); g.strokeStyle = '#767a80'; g.lineWidth = 2; g.strokeRect(0, 0, n, n); g.beginPath(); g.moveTo(n / 2, 0); g.lineTo(n / 2, n); g.stroke(); }, 200),
@@ -648,7 +863,7 @@ function themeDeco() { const T = THEME, G = new THREE.Group(); G.name = 'themeDe
       const pk = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat('#7fb069')); [[BX[0] - 14, -2, 18, 34], [BX[1] + 14, -2, 18, 34], [0, BX[2] - 12, 60, 14]].forEach(([x, z, w, d]) => { const p = pk.clone(); p.scale.set(w, d, 1); p.rotation.x = -Math.PI / 2; p.position.set(x, .01, z); G.add(p); });
       [[BX[0] - 10, -14], [BX[0] - 18, 2], [BX[0] - 12, 12], [BX[1] + 10, -12], [BX[1] + 17, 4], [BX[1] + 12, 13], [-20, BX[2] - 10], [0, BX[2] - 14], [20, BX[2] - 9]].forEach(([x, z]) => { cyl(.18, .22, 2, '#6b4f3a', x, 1, z, G, 6); const c = new THREE.Mesh(new THREE.IcosahedronGeometry(1.7, 1), mat('#4f8f45')); c.position.set(x, 3, z); c.castShadow = true; G.add(c); });
       const tw = new THREE.MeshStandardMaterial({ color: '#b9c7d6', roughness: .3, metalness: .4 }); ring(mobile ? 14 : 26, 90, 150, (x, z, i) => { const h = 25 + (i * 37 % 60), w = 8 + (i % 4) * 3; const b = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), tw); b.position.set(x, h / 2, z); G.add(b); }); }
-    if (T == 'executive') { wm.roughness = .5;
+    if (T == 'executive' || T == 'night') { wm.roughness = .5;
       const cv = document.createElement('canvas'); cv.width = 64; cv.height = 128; const g = cv.getContext('2d'); g.fillStyle = '#0e121c'; g.fillRect(0, 0, 64, 128); for (let y = 4; y < 124; y += 8) for (let x = 4; x < 60; x += 8) { g.fillStyle = Math.random() < .5 ? '#ffd27a' : '#1b2233'; g.fillRect(x, y, 4, 5); }
       const tx = new THREE.CanvasTexture(cv); tx.colorSpace = THREE.SRGBColorSpace; const bm = new THREE.MeshStandardMaterial({ map: tx, emissive: '#ffffff', emissiveMap: tx, emissiveIntensity: 1 });
       const SX = WS == 'office' ? 46 : 16; for (let i = 0; i < 40; i++) { const side = i % 3, h = 18 + Math.random() * 40, w = 5 + Math.random() * 5, b = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), bm);
@@ -673,7 +888,7 @@ function themeDeco() { const T = THEME, G = new THREE.Group(); G.name = 'themeDe
       [-3, 0, 3].forEach(x => { em(.32, .22, .32, '#ffcf8a', x, 2.95, -1.5, 1.4); }); pl('#ffc47a', 6, 14, 0, 2.7, -1.5);
       const rg = box(4.2, .02, 2.8, '#9c4a2c', -2, .11, 1.8, G); rg.receiveShadow = true; plant(-3.2, 4.2); } }
   else if (T == 'modern') { sky('#dcecf8', '#e8f2fa', 120, 400); lit('#ffffff', '#d8d8d0', 1.3, '#ffffff', 2.5);
-    if (WS == 'office') { for (let x = -24; x <= 24; x += 8) { glass(6.6, 2.4, .05, x, 1.9, -21.93); box(.12, 3.3, .12, '#ffffff', x + 3.5, 1.7, -21.9, G); }
+    if (WS == 'office' && !ROBOT_ROOM) { for (let x = -24; x <= 24; x += 8) { glass(6.6, 2.4, .05, x, 1.9, -21.93); box(.12, 3.3, .12, '#ffffff', x + 3.5, 1.7, -21.9, G); }
       shelf(-12, -21.65, 5, 0); shelf(12, -21.65, 5, 0); box(56, .12, .2, '#b8865a', 0, 3.3, -21.85, G); box(.2, .12, 40, '#b8865a', -27.85, 3.3, -2, G); box(.2, .12, 40, '#b8865a', 27.85, 3.3, -2, G);
       [-19.5, -6.5, 6.5, 19.5].forEach(x => [-16.5, -6.5].forEach(z => em(6, .05, .2, '#ffffff', x, 3.0, z, .9))); } }
   else if (T == 'executive') { sky('#151b2c', '#151b2c', 70, 260); lit('#ffcf9a', '#3a2818', .8, '#a8b8ff', .7); hideSky();
@@ -849,7 +1064,9 @@ const T = data.totals;
 // name cards
 const cardHTML = b => { if (b.department) { const members = [...new Set(b.staffList.map(s => s._bot))]; return `<b>${esc(b.department.name)}</b><br>${members.length} staff`; } b = b.staffList?.[0]?._bot || b; return `<b>${esc(b.name)}</b><br><span style="color:${statusCol[b.status]}">●</span> ${stL(b.status)} · ${b.tasks} tasks · ${b.messages} msgs`; };
 const cards = [];
-function refreshDepartmentCards() { cards.forEach(c => c.d.remove()); cards.splice(0, cards.length, ...ROOMS.map(b => { const d = document.createElement('div'); d.className = 'card'; d.style.borderColor = b.color; d.innerHTML = cardHTML(b); document.body.appendChild(d); d.onclick = e => { e.stopPropagation(); deptPopup(b.department ? b : B[b.id] || b); }; return { d, b }; })); }
+function refreshDepartmentCards() {
+  if (ROBOT_ROOM) return;
+cards.forEach(c => c.d.remove()); cards.splice(0, cards.length, ...ROOMS.map(b => { const d = document.createElement('div'); d.className = 'card'; d.style.borderColor = b.color; d.innerHTML = cardHTML(b); document.body.appendChild(d); d.onclick = e => { e.stopPropagation(); deptPopup(b.department ? b : B[b.id] || b); }; return { d, b }; })); }
 refreshDepartmentCards();
 const B = Object.fromEntries(data.bots.map(b => [b.id, b]));
 let departmentKey = JSON.stringify(MAIN.map(b => b.department));
@@ -914,9 +1131,20 @@ if (WS == 'office') Object.assign(views, { overview: [[0, mobile ? 60 : 36, mobi
 if (BEACH) Object.assign(views, { overview: [[0, mobile ? 12 : 9, mobile ? 23 : 20], [0, 0, 10]], top: [[0, 30, 10.1], [0, 0, 10]], iso: [[18, 16, 28], [0, 0, 10]] });
 if (WS == 'room') ctl.minDistance = 4;
 setView('overview');
+function frameOffice() {
+  const overview = robotOverview(layout,cam.aspect,cam.fov);
+  const distance = new THREE.Vector3(...overview[0]).distanceTo(new THREE.Vector3(...overview[1]));
+  ctl.maxDistance = distance * 2;
+  cam.far = Math.max(900, distance * 4);
+  cam.updateProjectionMatrix();
+  views.overview = overview;
+  views.top = [[0,distance,overview[1][2]+.1],overview[1]];
+  setView('overview');
+}
+if (ROBOT_ROOM) frameOffice();
 function focusBot(id) { const b = B[id]; if (!b || !b.pos3) return; cam.position.set(b.pos3[0] + 2, 3.1, b.pos3[1] + 10); ctl.target.set(b.pos3[0], 1.8, b.pos3[1]); ctl.update(); ctl.target.y = 1.8; }
 const fh = () => { const m = /focus=(\w+)/.exec(location.hash); if (m) focusBot(m[1]); }; addEventListener('hashchange', fh); fh();
-const onRs = () => { const w = document.documentElement.clientWidth || innerWidth, h = innerHeight; cam.aspect = w / h; cam.updateProjectionMatrix(); R.setSize(w, h); }; addEventListener('resize', onRs); addEventListener('orientationchange', () => setTimeout(onRs, 300)); visualViewport && visualViewport.addEventListener('resize', onRs);
+const onRs = () => { const w = document.documentElement.clientWidth || innerWidth, h = innerHeight; const resized = cam.aspect !== w/h; cam.aspect = w / h; if (ROBOT_ROOM && resized) frameOffice(); cam.updateProjectionMatrix(); R.setSize(w, h); }; addEventListener('resize', onRs); addEventListener('orientationchange', () => setTimeout(onRs, 300)); visualViewport && visualViewport.addEventListener('resize', onRs);
 // staff panel + follow
 const actOf = o => o.real ? workText(o.b) : 'Decorative character';
 const staffStatusHTML = o => { const b = o.b, updated = b.work?.last_update ?? b.last_seen ?? b.last?.ts; const label = o.real ? b.work?.label || stL(b.status) : 'Decorative character'; return `<span class="work-label">${esc(label)}</span><small class="last-update">Last update ${updated ? esc(hhmm(updated)) : '—'}</small>`; };
@@ -1063,8 +1291,8 @@ stBtn.onclick = e => { e.stopPropagation(); hb(); if (stP.style.display == 'flex
 document.addEventListener('pointerdown', e => { if (stP.style.display == 'flex' && !stP.contains(e.target) && e.target !== stBtn) closeSt(); });
 stP.querySelectorAll('button[data-st]').forEach(b => b.onclick = () => { const k = b.dataset.st; try { localStorage.setItem('pv-style', k); } catch (e) {} if (k == STYLE) return closeSt(); R.setAnimationLoop(null); location.href = location.pathname + '?style=' + k + '#style=' + k; });
 { const dB = document.createElement('button'); dB.id = 'dispBtn'; dB.textContent = mobile ? '🖥▾' : '🖥 Display ▾'; dB.title = 'Display'; const dP = document.createElement('div'); dP.id = 'dispP'; dP.className = 'pvpop'; document.body.appendChild(dP);
-  rfBtn.textContent = '🏠 Roof & walls'; wsBtn.textContent = '🎨 ' + THN[THEME][0] + ' ▾'; stBtn.textContent = STN[STYLE] + ' ▾'; (FIXED ? [rfBtn] : [rfBtn, wsBtn, stBtn]).forEach(b => { dP.appendChild(b); b.addEventListener('click', () => { dP.style.display = 'none'; dB.classList.remove('on'); }); });
-  if (FIXED) { wsBtn.remove(); stBtn.remove(); }  // the public edition: one design, no pickers
+  rfBtn.textContent = '🏠 Roof & walls'; wsBtn.textContent = '🎨 ' + THN[THEME][0] + ' ▾'; stBtn.textContent = STN[STYLE] + ' ▾'; (ROBOT_ROOM ? [rfBtn] : [rfBtn, wsBtn, stBtn]).forEach(b => { dP.appendChild(b); b.addEventListener('click', () => { dP.style.display = 'none'; dB.classList.remove('on'); }); });
+  if (ROBOT_ROOM) { wsBtn.remove(); stBtn.remove(); }  // the public edition: one design, no pickers
   rbar().appendChild(dB); pvPop(dB, dP); }
 addEventListener('hashchange', () => { const m = /style=(\w+)/.exec(location.hash); if (m && STN[m[1]] && m[1] != STYLE) { try { localStorage.setItem('pv-style', m[1]); } catch (e) {} location.reload(); } });
 addEventListener('hashchange', () => { const m = /theme=(\w+)/.exec(location.hash); if (m && THN[m[1]] && m[1] != THEME) location.reload(); });
@@ -1131,7 +1359,7 @@ R.setAnimationLoop(() => { const dt = Math.min(clk.getDelta(), .05), t = clk.ela
         if (!hold) { const ty = Math.atan2(v.x, v.z); let dr = ty - o.g.rotation.y; dr = Math.atan2(Math.sin(dr), Math.cos(dr)); o.g.rotation.y += gho || sw ? dr : dr * Math.min(1, dt * 14); }
         o.g.position.y = sw ? (o.mode == 'pool' ? -.55 : -.95) + Math.sin(t * 3 + o.phase) * .08 : Math.abs(Math.sin(t * 10)) * .12; o.g.rotation.z = sw ? Math.sin(t * 6 + o.phase) * .25 : 0; }
       else if (o.path && o.path.length) o.target = o.path.shift();
-      else { o.target = null; o.swim = (o.mode == 'pool' || o.mode == 'sea') && inWater(o.g.position.x, o.g.position.z); o.t = o.mode == 'checking' ? 3 : 8 + Math.random() * 14; if ((!idle && o.mode != 'checking') || o.mode == 'desk') o.g.rotation.y = Math.PI; } }
+      else { o.target = null; o.swim = (o.mode == 'pool' || o.mode == 'sea') && inWater(o.g.position.x, o.g.position.z); o.t = o.mode == 'checking' ? 3 : 8 + Math.random() * 14; if ((!idle && o.mode != 'checking') || o.mode == 'desk') o.g.rotation.y = ROBOT_ROOM ? 0 : Math.PI; } }
     else if (o.swim && !inWater(o.g.position.x, o.g.position.z)) { o.swim = false; o.g.rotation.z = 0; o.g.position.y = 0; }
     else if (o.swim) { o.g.position.y = (o.mode == 'pool' ? -.55 : -.95) + Math.sin(t * 2 + o.phase) * .1; o.g.rotation.z = Math.sin(t * 4 + o.phase) * .2; o.g.rotation.y += dt * .4; }
     else { o.g.rotation.z = 0; o.g.position.y = Math.sin(t * 2 + o.phase) * .04; }
@@ -1156,7 +1384,11 @@ R.setAnimationLoop(() => { const dt = Math.min(clk.getDelta(), .05), t = clk.ela
   placePop();
   cards.forEach(({ d, b }) => { if (!b.pos3 || (WS == 'office' && mobile)) { d.style.display = 'none'; return; } v.set(b.pos3[0], WS == 'office' ? 4.8 : 5.3, b.pos3[1]).project(cam); const vis = v.z < 1 && Math.abs(v.x) < 1.05 && Math.abs(v.y) < 1.1 && staff.some(o => (b.department ? o.b.department?.id == b.department.id : o.b.id == b.id) && match(o));
     d.style.display = vis ? 'block' : 'none'; d.style.left = (v.x * .5 + .5) * innerWidth + 'px'; let ty = (-v.y * .5 + .5) * innerHeight; if (bTop[b.id] != null) ty = Math.min(ty, bTop[b.id] - 4); if (vis) ty = Math.max(ty, barEl.getBoundingClientRect().bottom + d.offsetHeight + 4); d.style.top = ty + 'px'; });
-  if (F) { v.subVectors(F.g.position, lastF); v.y = 0; cam.position.add(v); ctl.target.add(v); lastF.copy(F.g.position); } ctl.update();
+  if (F) { v.subVectors(F.g.position, lastF); v.y = 0; cam.position.add(v); ctl.target.add(v); lastF.copy(F.g.position); }
+  if (ROBOT_ROOM) clampRoom();
+  if (ROBOT_ROOM) staff.forEach(o => { if (!o.target) { o.g.position.x = o.home.x; o.g.position.z = o.home.z; o.g.rotation.y = 0; } });  // the Robot staff stay in their seats
+  ctl.update();
+  if (ROBOT_ROOM) clampRoom();
   if (fr % 15 == 0) { rows.forEach(x => { const a = staffStatusHTML(x.o); if (x.a.dataset.statusHTML != a) { x.a.dataset.statusHTML = a; x.a.innerHTML = a; x.a.title = (x.o.b.work?.reason || '') + (x.o.b.work?.connection ? ' · Agent: ' + x.o.b.work.connection : ''); x.a.style.color = statusCol[x.o.b.status] || '#bbb'; } }); if (F) fol.firstChild.innerHTML = `<b style="color:${F.real ? F.b.color : '#aaa'}">${esc(F.label)}</b> · ${actOf(F)}`; }
   fr++; R.render(S, cam); });
 }
@@ -1165,9 +1397,7 @@ R.setAnimationLoop(() => { const dt = Math.min(clk.getDelta(), .05), t = clk.ela
 { const c = document.createElement('style'); c.textContent = `#eaP{position:fixed;inset:5vh 50% auto auto;transform:translateX(50%);width:min(760px,94vw);max-height:calc(var(--vh,1vh) * 88);overflow:auto;z-index:60;background:#101820f2;color:#e8f1fa;border-radius:14px;padding:14px 16px;box-shadow:0 10px 40px #0009;font:14px system-ui}
 #eaP .m{display:flex;align-items:center;gap:8px}#eaP .m b{flex:1}#eaP .rq{border-top:1px solid #ffffff22;padding:10px 0}#eaP .rq small{opacity:.75}#eaP button,#eaP a.bt{background:#ffffff1a;color:#fff;border:1px solid #ffffff33;border-radius:8px;padding:6px 10px;cursor:pointer;text-decoration:none;font-size:13px}#eaP .ok{background:var(--pv-accent)}#eaP .no{background:#c0392b}#eaP pre{white-space:pre-wrap;background:#0006;padding:10px;border-radius:8px;font:12px/1.5 ui-monospace,Menlo,monospace}
 .st{display:inline-block;padding:1px 8px;border-radius:10px;font-size:12px;background:#ffffff22}.st.pending{background:#e9a23b}.st.approved{background:var(--pv-accent)}.st.rejected{background:#7f8c8d}
-#wzO{position:fixed;left:0;right:0;top:0;height:calc(var(--vh,1vh) * 100);padding-bottom:calc(20px + env(safe-area-inset-bottom,0px))!important;z-index:80;background:radial-gradient(circle at 50% 30%,#1d3b55,#0b141c);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;font:15px system-ui;padding:20px;box-sizing:border-box;overflow:auto}
-#wzO h2{margin:0 0 4px;font-size:24px}#wzO p{margin:0 0 18px;opacity:.8}#wzO .gr{display:flex;flex-wrap:wrap;gap:16px;justify-content:center;max-width:980px}#wzO .op{background:#ffffff12;border:2px solid #ffffff22;border-radius:14px;padding:8px;width:min(290px,80vw);cursor:pointer;color:#fff;text-align:center}#wzO .op img{width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:10px;display:block;margin-bottom:8px;background:#0004}#wzO .op.on{border-color:#f2c14e;background:#f2c14e22}
-#wzO .nv{margin-top:22px;display:flex;gap:10px}#wzO .nv button{padding:10px 20px;border-radius:10px;border:0;font-size:15px;cursor:pointer}#wzO .pri{background:#f2c14e;color:#222;font-weight:700}#wzO .sec{background:#ffffff22;color:#fff}#wzO .dots{margin-bottom:14px;opacity:.7;font-size:13px}`; document.head.appendChild(c); }
+`; document.head.appendChild(c); }
 function pvEarly() { let P = document.getElementById('eaP'); if (!P) { P = document.createElement('div'); P.id = 'eaP'; document.body.appendChild(P); } P.style.display = 'block';
   const draw = async (note) => { P.innerHTML = `<div class="m"><b>📝 Early access requests</b><button data-x>✕</button></div>${note || ''}<div data-l><small>Loading…</small></div>`;
     try { const j = await iapi('GET', './api/admin/signups'); P.querySelector('[data-l]').innerHTML = j.requests.length ? j.requests.map(r => `<div class="rq"><div class="m"><b>${esc(r.company)}</b><span class="st ${esc(r.status)}">${esc(r.status)}</span></div>
@@ -1182,61 +1412,6 @@ function pvEarly() { let P = document.getElementById('eaP'); if (!P) { P = docum
     if (t.dataset.em != null) { const r = P._rq.find(x => x.id == t.dataset.em); P._mail = r.email_out; return draw(mailBox(r.email_out)); }
     if (t.dataset.no != null) { if (!confirm('Reject this request?')) return; t.disabled = true; try { await iapi('POST', `./api/admin/signups/${t.dataset.no}/reject`); } catch (er) { alert(er.message); } return draw(); }
     if (t.dataset.ok != null) { t.disabled = true; try { const j = await iapi('POST', `./api/admin/signups/${t.dataset.ok}/approve`); P._mail = j.email; return draw(`<div class="rq">✅ Workspace <b>${esc(j.tenant)}</b> created.</div>` + mailBox(j.email)); } catch (er) { alert(er.message); return draw(); } } };
-  draw(); }
-// v89: wizard step 1 = character style with live mini renders (one shared offscreen renderer), step 2 = one-at-a-time swipe carousel of workspace styles
-// Onboarding → Your character: two live blocky characters, male and female; the chosen one walks (onboarding.js, canvas[data-gc])
-let CHP = false;
-window.__pvCharPreview = () => { if (CHP || !window.__pvPB) return; CHP = true; const W = 220, H = 260, r = new THREE.WebGLRenderer({ antialias: true, alpha: true }); r.setPixelRatio(Math.min(2, devicePixelRatio || 1)); r.setSize(W, H, false); r.outputColorSpace = THREE.SRGBColorSpace;
-  const cam = new THREE.PerspectiveCamera(30, W / H, .1, 50); cam.position.set(0, 1.0, 4.3); cam.lookAt(0, .9, 0); const P = {};
-  window.PV_GENDER = { ...(window.PV_GENDER || {}), '__ob_male': 'male', '__ob_female': 'female' };
-  for (const [gd, col] of [['male', '#fb8c00'], ['female', '#fb8c00']]) { const sc = new THREE.Scene(); sc.add(new THREE.HemisphereLight('#ffffff', '#556070', 2.2)); const d = new THREE.DirectionalLight('#ffffff', 2); d.position.set(2, 4, 3); sc.add(d);
-    const g = window.__pvPB(col, 'idle', false, { name: '__ob_' + gd, k: 0 }); if (g.parent) g.parent.remove(g); g.children[g.children.length - 1].visible = false; g.rotation.y = gd == 'male' ? -.45 : .45; sc.add(g); const k = g.userData.blk;
-    P[gd] = { sc, up: (dt, on) => { k.w += ((on ? 1 : 0) - k.w) * Math.min(1, dt * 8); k.ph += dt * 7 * k.w; const sw = Math.sin(k.ph) * .8 * k.w; k.ll.rotation.x = sw; k.rl.rotation.x = -sw; k.la.rotation.x = -sw; k.ra.rotation.x = sw; k.rig.position.y = Math.abs(Math.cos(k.ph)) * .04 * k.w; } }; }
-  let last = performance.now(); const loop = now => { const box = document.querySelector('#pvob [data-gsel]'); if (!box) { CHP = false; r.dispose(); return; } const dt = Math.min(.05, (now - last) / 1000); last = now;
-    for (const gd in P) { const c = box.querySelector(`canvas[data-gc="${gd}"]`); if (!c) continue; P[gd].up(dt, box.dataset.gsel == gd); r.render(P[gd].sc, cam); if (c.width != r.domElement.width) { c.width = r.domElement.width; c.height = r.domElement.height; } const x = c.getContext('2d'); x.clearRect(0, 0, c.width, c.height); x.drawImage(r.domElement, 0, 0); }
-    requestAnimationFrame(loop); }; requestAnimationFrame(loop); };
-function wzPreview() { const W = 220, H = 240, r = new THREE.WebGLRenderer({ antialias: true, alpha: true }); r.setPixelRatio(Math.min(2, devicePixelRatio || 1)); r.setSize(W, H, false); r.outputColorSpace = THREE.SRGBColorSpace;
-  const mk = () => { const sc = new THREE.Scene(); sc.add(new THREE.HemisphereLight('#ffffff', '#556070', 2.2)); const d = new THREE.DirectionalLight('#ffffff', 2); d.position.set(2, 4, 3); sc.add(d); return sc; };
-  const cam = new THREE.PerspectiveCamera(30, W / H, .1, 50); cam.position.set(0, 1.1, 5.2); cam.lookAt(0, .9, 0);
-  const P = { cartoon: { sc: mk(), up: [] }, realistic: { sc: mk(), up: [] } };
-  { const g = window.__pvPB('#fb8c00', 'idle', false, { name: 'Captain', k: 0 }); if (g.parent) g.parent.remove(g); g.children[g.children.length - 1].visible = false; g.rotation.y = -.5; P.cartoon.sc.add(g); const k = g.userData.blk;
-    P.cartoon.up.push((dt, on) => { k.w += ((on ? 1 : 0) - k.w) * Math.min(1, dt * 8); k.ph += dt * 7 * k.w; const sw = Math.sin(k.ph) * .8 * k.w; k.ll.rotation.x = sw; k.rl.rotation.x = -sw; k.la.rotation.x = -sw; k.ra.rotation.x = sw; k.rig.position.y = Math.abs(Math.cos(k.ph)) * .04 * k.w; }); }
-  const gl = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder); const ld = u => new Promise((a, b) => gl.load(u, a, null, b));
-  fetch('./api/models', { credentials: 'same-origin' }).then(x => x.json()).then(md => { const pick = gd => md.models.find(m => m.gender == gd); [pick('male'), pick('female')].forEach((m, i) => { if (!m) return;
-    Promise.all([ld(m.url), ld(m.anim)]).then(([g, an]) => { const sc = g.scene; const bb = new THREE.Box3().setFromObject(sc); const s = 1.78 / (bb.max.y - bb.min.y); sc.scale.setScalar(s); sc.position.set(i ? .55 : -.55, -bb.min.y * s, 0); sc.rotation.y = i ? -.35 : .35; sc.traverse(o => { if (o.isMesh) o.frustumCulled = false; }); P.realistic.sc.add(sc);
-      const mx = new THREE.AnimationMixer(sc), cl = k => mx.clipAction(an.animations.find(a => a.name == k) || an.animations[0]), idle = cl(m.animations.idle), walk = cl(m.animations.walk); idle.play(); walk.play(); walk.weight = 0; let w = 0;
-      P.realistic.up.push((dt, on) => { w += ((on ? 1 : 0) - w) * Math.min(1, dt * 6); walk.weight = w; idle.weight = 1 - w; mx.update(dt); }); }).catch(e => console.warn('wizard model', e)); }); }).catch(e => console.warn('wizard models', e));
-  let alive = true, last = performance.now(); const loop = now => { if (!alive) return; const dt = Math.min(.05, (now - last) / 1000); last = now; const O = document.getElementById('wzO');
-    if (!O) { alive = false; r.dispose(); return; } const sel = O.dataset.st;
-    for (const k in P) { const c = O.querySelector(`canvas[data-c="${k}"]`); if (!c) continue; P[k].up.forEach(f => f(dt, sel == k)); r.render(P[k].sc, cam); const g = c.getContext('2d'); if (c.width != r.domElement.width) { c.width = r.domElement.width; c.height = r.domElement.height; } g.clearRect(0, 0, c.width, c.height); g.drawImage(r.domElement, 0, 0); }
-    requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
-{ const c = document.createElement('style'); c.textContent = `#wzO .gr.ch{flex-wrap:nowrap;gap:10px;max-width:520px;width:100%}#wzO .gr.ch .op{width:auto;flex:1 1 0;min-width:0;padding:6px}#wzO .gr.ch .op{transition:filter .35s,opacity .35s,border-color .35s}#wzO .gr.ch .op:not(.on){filter:grayscale(1);opacity:.5}#wzO .op canvas{width:100%;aspect-ratio:220/240;display:block;border-radius:10px;background:#ffffff0d;margin-bottom:6px}
-#wzO .car{position:relative;width:min(440px,92vw);overflow:hidden;touch-action:pan-y;user-select:none;-webkit-user-select:none}#wzO .trk{display:flex;transition:transform .3s ease}#wzO .trk .op{flex:0 0 100%;width:100%;box-sizing:border-box;cursor:grab}#wzO .trk img{pointer-events:none;-webkit-user-drag:none}
-#wzO .ar{position:absolute;top:40%;transform:translateY(-50%);width:34px;height:34px;border-radius:50%;border:0;background:#0008;color:#fff;font-size:20px;cursor:pointer;z-index:2;padding:0}#wzO .ar.l{left:6px}#wzO .ar.r{right:6px}
-#wzO .dt{display:flex;gap:7px;justify-content:center;margin-top:10px}#wzO .dt i{width:8px;height:8px;border-radius:50%;background:#ffffff44}#wzO .dt i.on{background:#f2c14e;width:18px;border-radius:4px}`; document.head.appendChild(c); }
-function pvWizard(me) { if (document.getElementById('wzO')) return; const O = document.createElement('div'); O.id = 'wzO'; document.body.appendChild(O);
-  const cur = (me.tenant && me.tenant.settings) || {}; let lw = 'resort'; try { lw = localStorage.getItem('pv-ws') || lw; } catch (er) {} const sel = { ws: THN[cur.theme] ? cur.theme : OLD2TH[cur.ws] || OLD2TH[lw] || 'beach', style: cur.style || (typeof STYLE == 'string' ? STYLE : 'cartoon') }; let step = 1;
-  const THD = { cozy: 'Warm wooden studio, lamps & plants', modern: 'Bright open floor, tiles & greenery', executive: 'Dark wood, warm light, city view', cyber: 'Neon lab full of monitors', zen: 'Calm pool, bonsai & forest', beach: 'Open-air pavilion by the ocean' }; const WSO = THL.map(([k, n]) => [k, n, THD[k]]);
-  const STO = [['cartoon', '⛏ Cartoon', 'Blocky, playful'], ['realistic', '🧑 Realistic', 'Real people']];
-  let idx = Math.max(0, WSO.findIndex(x => x[0] == sel.ws)); O.dataset.st = sel.style; let pv = false;
-  const N = WSO.length; let pos = idx + 1; const setT = (anim, px = 0) => { const t = O.querySelector('.trk'); if (!t) return; t.style.transition = anim ? '' : 'none'; t.style.transform = `translateX(calc(${-pos * 100}% + ${px}px))`; if (!anim) void t.offsetWidth; };
-  const go = p => { pos = p; idx = ((pos - 1) % N + N) % N; sel.ws = WSO[idx][0]; setT(true); O.querySelectorAll('.dt i').forEach((d, k) => d.classList.toggle('on', k == idx)); };
-  const snap = () => { if (pos == 0 || pos == N + 1) { pos = idx + 1; setT(false); } }; // v91: landed on an edge clone -> jump to the real slide without animation (infinite loop)
-  const draw = () => { const nav = `<div class="nv">${step == 2 ? '<button class="sec" data-bk>← Back</button>' : (me.tenant.onboarding_pending ? '' : '<button class="sec" data-cx>Cancel</button>')}<button class="pri" data-nx>${step == 1 ? 'Next →' : 'Enter my world →'}</button></div>`;
-    O.innerHTML = `<div class="dots">Step ${step} of 2</div><h2>${step == 1 ? 'Choose your character style' : 'Choose your office style'}</h2><p>Welcome to ${esc(me.tenant.name)}! You can change this later in ⚙️ Settings.</p>` + (step == 1
-      ? `<div class="gr ch">${STO.map(([v, n, d]) => `<button class="op ${sel.style == v ? 'on' : ''}" data-v="${v}"><canvas data-c="${v}"></canvas><b>${n}</b><br><small>${d}</small></button>`).join('')}</div>`
-      : `<div class="car"><button class="ar l" data-ar="-1" aria-label="Previous">‹</button><div class="trk" style="transform:translateX(${-(idx + 1) * 100}%)">${[WSO[N - 1], ...WSO, WSO[0]].map(([v, n, d]) => `<div class="op on" data-sl="${v}"><img src="./assets/themes/${v}-${sel.style}.webp" alt="" draggable="false"><b>${n}</b><br><small>${d}</small></div>`).join('')}</div><button class="ar r" data-ar="1" aria-label="Next">›</button></div><div class="dt">${WSO.map((_, k) => `<i class="${k == idx ? 'on' : ''}"></i>`).join('')}</div>`) + nav;
-    if (step == 1 && !pv) { pv = true; try { wzPreview(); } catch (er) { console.warn('wizard preview', er); } }
-    const car = O.querySelector('.car'); if (car) { let x0 = null, dx = 0; const trk = car.querySelector('.trk'); pos = idx + 1; trk.addEventListener('transitionend', snap);
-      car.onpointerdown = e => { if (e.target.closest('.ar')) return; snap(); x0 = e.clientX; dx = 0; trk.style.transition = 'none'; try { car.setPointerCapture(e.pointerId); } catch (er) {} };
-      car.onpointermove = e => { if (x0 == null) return; dx = e.clientX - x0; setT(false, dx); };
-      car.onpointerup = car.onpointercancel = () => { if (x0 == null) return; x0 = null; go(Math.abs(dx) > 40 ? pos + (dx < 0 ? 1 : -1) : pos); }; } };
-  O.onclick = async e => { const t = e.target.closest('button'); if (!t) return;
-    if (t.dataset.v) { sel.style = O.dataset.st = t.dataset.v; O.querySelectorAll('.gr.ch .op').forEach(b => b.classList.toggle('on', b === t)); return; }
-    if (t.dataset.ar) { snap(); return go(pos + +t.dataset.ar); }
-    if (t.dataset.bk != null) { step = 1; return draw(); } if (t.dataset.cx != null) { O.remove(); return; }
-    if (t.dataset.nx != null) { if (step == 1) { step = 2; return draw(); } t.disabled = true;
-      try { await iapi('POST', './api/tenant/settings', { theme: sel.ws, style: sel.style }); try { localStorage.setItem('pv-style', sel.style); } catch (er) {} location.hash = ''; location.reload(); } catch (er) { alert(er.message); t.disabled = false; } } };
   draw(); }
 // v44: tenant switcher + members panel
 (() => {
@@ -1258,18 +1433,16 @@ function pvWizard(me) { if (document.getElementById('wzO')) return; const O = do
   iapi('GET', './api/me').then(me => { ME = me; window.PV_TID = me.tenant && me.tenant.id; window.PV_EDITION = me.edition; window.PV_ME = me; window.__pvHiredSync && window.__pvHiredSync(); initAgentStatus(me); initDepartments(me); try { initTopMenu(me); } catch (er) { console.error('topmenu', er); } window.__pvSplashOk && window.__pvSplashOk('menu');
     const own = me.tenant && me.tenant.role == 'owner', multi = me.tenants.length > 1;
     w.className = 'pvpop'; w.id = 'admP'; w.style.display = 'none';
-    w.innerHTML = `<small>Workspace</small>` + (multi ? `<div class="tdd"><button class="tcur" data-tdd title="Switch workspace"><span>${esc(me.tenant.name)}</span></button><div class="tl">${me.tenants.map(t => `<button data-tn="${esc(t.id)}" class="${t.id == me.tenant.id ? 'on' : ''}">${esc(t.name)}</button>`).join('')}</div></div>` : `<button disabled>${esc(me.tenant.name)}</button>`) + (own ? `<button data-mb title="${esc(me.email)}">👥 Members</button><button data-mk>🛒 Marketplace <small>preview</small></button><button data-wz>🧭 Re-run setup</button>` : '') + (own || (me.tenant && me.tenant.role == 'admin') || me.platform_owner ? `<button data-swo>🧠 Channels &amp; brains</button>` : '') + (own || (me.tenant && me.tenant.role == 'admin') || me.platform_owner ? `<button data-vlt>🗄️ Vault</button><button data-sbo>🌐 Website Builder</button><button data-ins>🔎 Customer Insights</button><button data-vmo>🎬 Video Maker <small>mock</small></button><button data-tro>📝 Video Transcriber</button>` : '') + (!(own || me.tenant?.role == 'admin' || me.platform_owner) ? '<button data-ins>🔎 Customer Insights</button>' : '') + (me.platform_owner ? `<button data-ea>📝 Early access</button><button data-rag>🖥 Remote Agents</button>` : '') + (own || (me.tenant && me.tenant.role == 'admin') || me.platform_owner ? `<button data-gd>🧭 Debug: walk grid <b>${localStorage.getItem('pv-griddbg') == '1' ? 'ON' : 'OFF'}</b></button>` : '') + `<small>Account</small><button data-bil>💳 Billing &amp; Plans</button><button disabled title="Signed in as">${esc(me.email || 'Signed in')}</button><button data-sw>🔄 Switch account / Log in again</button><button data-lo>🚪 Log out</button>`;
+    w.innerHTML = `<small>Workspace</small>` + (multi ? `<div class="tdd"><button class="tcur" data-tdd title="Switch workspace"><span>${esc(me.tenant.name)}</span></button><div class="tl">${me.tenants.map(t => `<button data-tn="${esc(t.id)}" class="${t.id == me.tenant.id ? 'on' : ''}">${esc(t.name)}</button>`).join('')}</div></div>` : `<button disabled>${esc(me.tenant.name)}</button>`) + (own ? `<button data-mb title="${esc(me.email)}">👥 Members</button><button data-mk>🛒 Marketplace <small>preview</small></button>` : '') + (own || (me.tenant && me.tenant.role == 'admin') || me.platform_owner ? `<button data-swo>🧠 Channels &amp; brains</button>` : '') + (own || (me.tenant && me.tenant.role == 'admin') || me.platform_owner ? `<button data-vlt>🗄️ Vault</button><button data-sbo>🌐 Website Builder</button><button data-ins>🔎 Customer Insights</button><button data-vmo>🎬 Video Maker <small>mock</small></button><button data-tro>📝 Video Transcriber</button>` : '') + (!(own || me.tenant?.role == 'admin' || me.platform_owner) ? '<button data-ins>🔎 Customer Insights</button>' : '') + (me.platform_owner ? `<button data-ea>📝 Early access</button><button data-rag>🖥 Remote Agents</button>` : '') + (own || (me.tenant && me.tenant.role == 'admin') || me.platform_owner ? `<button data-gd>🧭 Debug: walk grid <b>${localStorage.getItem('pv-griddbg') == '1' ? 'ON' : 'OFF'}</b></button>` : '') + `<small>Account</small><button data-bil>💳 Billing &amp; Plans</button><button disabled title="Signed in as">${esc(me.email || 'Signed in')}</button><button data-sw>🔄 Switch account / Log in again</button><button data-lo>🚪 Log out</button>`;
     const aB = document.createElement('button'); aB.id = 'admBtn'; aB.textContent = innerWidth < 700 ? '⚙️▾' : '⚙️ Settings ▾'; aB.title = 'Settings · ' + me.tenant.name; rbar().appendChild(aB); const closeA = pvPop(aB, w);
     w.addEventListener('click', async e => { const t = e.target.closest('button'); if (!t) return; if (t.dataset.gd != null) { const on = localStorage.getItem('pv-griddbg') != '1'; window.__pvGridDbg && window.__pvGridDbg(on); t.querySelector('b').textContent = on ? 'ON' : 'OFF'; return; }
       if (t.dataset.lo != null || t.dataset.sw != null) { e.stopPropagation(); try { localStorage.removeItem('pv-follow'); sessionStorage.clear(); } catch (er) {} location.href = '/api/logout' + (t.dataset.sw != null ? '?switch=1' : ''); return; }
       if (t.dataset.swo != null) { e.stopPropagation(); closeA(); return openWiring(); }
       if (t.dataset.rag != null) { e.stopPropagation(); closeA(); return openRemoteAgents(); }
-      if (t.dataset.wz != null) { e.stopPropagation(); closeA(); return pvWizard(me); }
       if (t.dataset.ea != null) { e.stopPropagation(); closeA(); return pvEarly(); }
       if (t.dataset.tdd != null) { e.stopPropagation(); t.parentElement.classList.toggle('open'); return; }
       if (t.dataset.tn == null) return; e.stopPropagation(); if (t.dataset.tn == me.tenant.id) { t.closest('.tdd').classList.remove('open'); return; }
       try { await iapi('POST', './api/tenant', { tenant: t.dataset.tn }); location.reload(); } catch (er) { alert(er.message); } });
-    if (own && me.tenant.onboarding_pending && me.edition != 'self') { try { pvWizard(me); } catch (er) { console.error('wizard', er); } }
     initOnboarding(me);  // Getting started checklist (owner/admin): connect an AI, say hello
     if (own) w.querySelector('[data-mb]').onclick = e => { e.stopPropagation(); closeA(); const o = mp.style.display != 'block'; mp.style.display = o ? 'block' : 'none'; if (o) renderMP(); };
   }).catch(() => {});

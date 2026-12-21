@@ -54,7 +54,7 @@ class WorkspaceResetTest(unittest.IsolatedAsyncioTestCase):
 
     async def _teardown(self, A, w): self.torn.append(w['id'])
     def _archive(self, bid): self.BOTS[:] = [b for b in self.BOTS if b['id'] != bid]; self.BOT_T.pop(bid, None)
-    async def _std(self): return {'theme': 'zen', 'ws': 'room', 'style': 'realistic'}
+    async def _std(self): return {'look': 'robot', 'theme': 'night', 'ws': 'office', 'style': 'cartoon'}
     async def _seed(self, T):
         t = await self.TEN.find_one({'id': T}); self.assertNotIn('default_staff', t)  # marker cleared first, so Alex is added again
         self.seeded.append(T)
@@ -73,8 +73,8 @@ class WorkspaceResetTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([w['id'] for w in self.W.docs], ['w9']); self.assertEqual(self.C.docs, [{'wid': 'w9'}])
         self.assertTrue(self.BA.docs[0]['archived']); self.assertTrue(self.BT.docs[0]['revoked'])
         t = self.TEN.docs[0]
-        self.assertEqual(t['settings'], {'theme': 'zen', 'ws': 'room', 'style': 'realistic', 'updated': 5})
-        self.assertTrue(t['onboarding_pending']); self.assertNotIn('departments', t)
+        self.assertEqual(t['settings'], {'look': 'robot', 'theme': 'night', 'ws': 'office', 'style': 'cartoon', 'updated': 5})
+        self.assertNotIn('onboarding_pending', t); self.assertNotIn('departments', t)
         self.assertEqual(self.seeded, ['t1'])
         self.assertEqual(self.ISS.docs, [{'tenant_id': 't1', 'id': 1}])  # issues untouched
         self.assertIn('x9', self.BOT_T)

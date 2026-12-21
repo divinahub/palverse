@@ -31,6 +31,14 @@ async def main():
     assert A.BOTS == []  # bots.json is not read: the workspace starts with its own agent
     await A.setup_workspaces(owner, 'Lotus Tea', 'Ada', 'Mia')
     assert [t['id'] for t in await db.tenants.find().to_list(None)] == [A.DEF_T]  # no platform console
+    await db.tenants.update_one({'id': A.DEF_T}, {'$set': {'settings': {'theme': 'zen', 'metrics': {'pack': 'mine'}}, 'onboarding_pending': True, 'onboarding.character_at': 42}})
+    await db.tenants.insert_one({'id': 'legacy', 'settings': None})
+    await A.apply_robot_office(db.tenants)
+    assert (await A.apply_robot_office(db.tenants)).modified_count == 0
+    assert (await db.tenants.find_one({'id': 'legacy'}))['settings'] == A.ROBOT_DESIGN
+    t = await db.tenants.find_one({'id': A.DEF_T})
+    assert t['onboarding']['character_at'] == 42 and t['settings']['metrics']['pack'] == 'mine'
+    await db.tenants.update_one({'id': A.DEF_T}, {'$unset': {'onboarding': ''}})
     team = A.tbots(A.DEF_T)
     assert len(team) == 1 and team[0]['default'] and team[0]['staffList'][0]['name'] == 'Mia' and A.is_boss(team[0]['id']), team  # one agent: the boss
     assert team[0]['id'].startswith('mia-')
@@ -41,16 +49,16 @@ async def main():
     assert code == 200 and me['edition'] == 'self' and [t['id'] for t in me['tenants']] == [A.DEF_T] and me['tenant']['id'] == A.DEF_T, me
     assert me['plan'] is None  # the owner's workspace: no plan limits
     st = me['tenant'].get('settings') or {}
-    assert (st.get('theme'), st.get('style')) == ('zen', 'cartoon') and not me['tenant'].get('onboarding_pending'), me['tenant']  # one design, no setup wizard
+    assert all(st[k] == v for k,v in A.ROBOT_DESIGN.items()) and st['look'] == 'robot' and not me['tenant'].get('onboarding_pending'), me['tenant']  # one design, no setup wizard
     code, r, _ = await call('POST', '/api/tenant/settings', {'theme': 'beach'}, cookie=ck); assert code == 404, (code, r)  # the style cannot be changed
     for k, c in (('XB', 'bots_extra'), ('BP', 'bot_profiles'), ('MA', 'model_assignments')): getattr(A, k, None) is not None or setattr(A, k, getattr(db, c))  # set at startup
     code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); g = ob['guide']  # Onboarding: four steps, one open at a time
     assert [x['id'] for x in g['steps']] == ['character', 'brain', 'tools', 'task'] and [x['open'] for x in g['steps']] == [True, False, False, False], g
     assert g['tools'][0]['id'] == 'browser'
     code, r, _ = await call('POST', '/api/onboarding/tool', {'tool': 'browser'}, cookie=ck); assert code == 409, r  # step 3 waits for the brain
-    code, r, _ = await call('POST', '/api/onboarding/character', {'name': 'Mia', 'gender': 'female'}, cookie=ck); assert code == 200, r
+    code, r, _ = await call('POST', '/api/onboarding/character', {'name': 'Mia'}, cookie=ck); assert code == 200, r
     code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); g = ob['guide']
-    assert g['name'] == 'Mia' and g['gender'] == 'female' and [x['open'] for x in g['steps']] == [False, True, False, False], g
+    assert g['name'] == 'Mia' and 'gender' not in g and [x['open'] for x in g['steps']] == [False, True, False, False], g
     assert not g['hidden']; code, r, _ = await call('POST', '/api/onboarding/hide', {'hidden': True}, cookie=ck); assert code == 200, r  # Don't show this next time
     code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); assert ob['guide']['hidden'] is True, ob['guide']
     await db.staff_brains.insert_one({'id': 'bi_test1', 'tenant_id': A.DEF_T, 'type': 'codex', 'name': 'Codex test'})

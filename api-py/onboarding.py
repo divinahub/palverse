@@ -64,7 +64,7 @@ async def state(A, T, email, role):
 
 
 # ---------------------------------------------------------------- the step-by-step guide (☰ menu → Settings → Onboarding)
-# 1 character (the boss's name and look) -> 2 its first brain -> 3 a tool (Browser if none) -> 4 a first task done in Chat.
+# 1 character (the boss's name) -> 2 its first brain -> 3 a tool (Browser if none) -> 4 a first task done in Chat.
 # Each step opens only when the one before is done.
 TASKS = {  # a first task for each tool: one simple thing it can show
     'browser': 'Open https://palverse.io, take a screenshot of the page and send it to me here, then tell me in 5 short bullet points what Palverse can help me with.',
@@ -86,8 +86,6 @@ async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=T
     import staff_wiring as SW, tool_accounts as TA
     b = next((x for x in A.tbots(T) if x['id'] == boss), {}) if boss else {}
     person = (b.get('staffList') or [{}])[0].get('name') or 'Alex'
-    m = await A.MA.find_one({'staff': person}, {'model': 1}) or {}
-    gender = 'female' if str(m.get('model') or '').startswith('f') else 'male'
     w = wires.get(boss) or {}
     brain = (w.get('brain') or {}).get('ref') in working_ids
     tools = [{'id': 'browser', 'name': 'Browser', 'kind': 'skill', 'ready': True}]  # every boss has it (staff_wiring.BOSS_ON)
@@ -109,7 +107,7 @@ async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=T
     if ob.get('task_at') and w.get('id'):
         conv = await SW.C(A).find_one({'wid': w['id'], 'chat_id': 'app:' + (email or '')}, {'app_log': 1}) or {}
         task_done = any(x.get('r') == 'out' and (x.get('ts') or 0) >= ob['task_at'] for x in conv.get('app_log') or [])
-    steps = [{'id': 'character', 'title': 'Your character', 'done': bool(ob.get('character_at'))},
+    steps = [{'id': 'character', 'title': 'Name your boss', 'done': bool(ob.get('character_at'))},
              {'id': 'brain', 'title': 'First brain', 'done': brain},
              {'id': 'tools', 'title': 'Tools', 'done': bool(tool)},
              {'id': 'task', 'title': 'First task', 'done': task_done}]
@@ -125,22 +123,21 @@ async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=T
     ch = SW.view(A, w).get('channel') if w.get('id') else None  # after the guide: Telegram for the boss (the congratulations popup)
     linked = await SW.C(A).count_documents({'wid': w['id'], 'chat_id': {'$not': {'$regex': '^app:'}}}) if w.get('id') else 0
     telegram = {'bot': ch.get('bot_username'), 'link': ch.get('link') or '', 'linked': bool(linked)} if ch and ch.get('type') == 'telegram_bot' else None
-    return {'steps': steps, 'done': all(x['done'] for x in steps), 'boss': boss, 'name': person, 'gender': gender, 'agent_host': agent_host,
+    return {'steps': steps, 'done': all(x['done'] for x in steps), 'boss': boss, 'name': person, 'agent_host': agent_host,
             'celebrated': bool(ob.get('celebrated_at')), 'telegram': telegram, 'hidden': bool(ob.get('hidden')),  # hidden: no popup on each visit (Reset shows it again)
             'brains': brains, 'existing': existing, 'open_models': open_models, 'brain_name': next((b['name'] for b in pool if b['id'] == ref), '') if brain else '',
             'tools': tools, 'tool': tool, 'tool_name': tname, 'task': task_for(tool, tname) if tool else '', 'task_sent': bool(ob.get('task_at'))}
 
 
 async def set_character(A, T, email, role, o):
-    """Step 1: the boss's name and look (male / female)."""
-    name, gender = ' '.join(str(o.get('name') or '').split())[:40], o.get('gender')
-    if not name: return 400, {'error': 'Give your character a name.'}
-    if gender not in ('male', 'female'): return 400, {'error': 'Choose male or female.'}
-    b = next((x for x in A.tbots(T) if x.get('default')), None)
+    """Step 1: the boss's name."""
+    name = ' '.join(str(o.get('name') or '').split())[:40]
+    if not name: return 400, {'error': 'Enter a name for your AI boss.'}
+    bots = A.tbots(T)
+    b = next((x for x in bots if x.get('default')), None) or next((x for x in bots if x['id'] == 'brain'), None)
     if not b: return 409, {'error': 'This workspace has no Business Owner.'}
     r = await A.rename_bot(b, T, staff=name)
     if r.status_code >= 400: return r.status_code, json.loads(r.body or b'{}')
-    await A.MA.update_one({'staff': name}, {'$set': {'staff': name, 'model': 'f1' if gender == 'female' else 'm1'}}, upsert=True)
     await A.TEN.update_one({'id': T}, {'$set': {'onboarding.character_at': A.now_ms()}})
     A.broadcast('activity', await A.activity(T, True), T)
     return 200, {'ok': True}

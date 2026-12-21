@@ -1,5 +1,5 @@
 // Onboarding (api-py/onboarding.py guide): four steps, one at a time, for a workspace's owner or admin:
-// 1 your character (the boss's name and look) → 2 its first brain → 3 a tool (Browser if none) → 4 a first task done in Chat.
+// 1 your character (the boss's name) → 2 its first brain → 3 a tool (Browser if none) → 4 a first task done in Chat.
 // Until they are done, a twinkling button sits in the bottom-right corner and the top-right chips are hidden.
 // ☰ menu → Settings → Onboarding opens it any time. Everything shown is escaped.
 import { openWiring, openConnectors } from './staffwire.js';
@@ -35,9 +35,6 @@ body.pv-ob #feedChip,body.pv-ob #chatChip,body.pv-ob #issChip{display:none!impor
 #pvob textarea{min-height:84px;resize:vertical}#pvob label{display:block;margin-top:12px;color:#cfd8ea}
 #pvob .pick{display:flex;gap:10px;flex-wrap:wrap;margin-top:10px}#pvob .pick button{flex:1;min-width:130px;padding:12px;border-radius:12px;border:1px solid #ffffff2b;background:#ffffff0d;color:#e8ecf6;font:600 14px system-ui;cursor:pointer;text-align:left}
 #pvob .pick button.on{border-color:#3d7bff;background:#3d7bff26}#pvob .pick small{display:block;font-weight:400;color:#9aa6c2;margin-top:2px}
-#pvob .gpick{display:flex;gap:14px;margin-top:14px}#pvob .gc{flex:1 1 0;min-width:0;padding:8px 8px 10px;border-radius:16px;border:2px solid #ffffff22;background:#ffffff0a;color:#e8ecf6;cursor:pointer;transition:filter .3s,opacity .3s,border-color .3s}
-#pvob .gc:not(.on){filter:grayscale(1);opacity:.5}#pvob .gc.on{border-color:#e8c25a}#pvob .gc .gv{display:block;border-radius:12px;background:#ffffff12;overflow:hidden}#pvob .gc canvas{display:block;width:100%;height:auto;max-height:230px;object-fit:contain}
-#pvob .gc b{display:block;margin-top:8px;font:700 16px system-ui}
 #pvob .bcards{display:flex;flex-wrap:wrap;gap:14px;margin-top:14px}#pvob .bcard{position:relative;flex:1 1 190px;min-width:0;display:flex;align-items:center;gap:14px;padding:18px 16px;border-radius:16px;border:2px solid #ffffff22;background:linear-gradient(160deg,#ffffff0d,#ffffff05);color:#e8ecf6;cursor:pointer;text-align:left}
 #pvob .bcard.on{border-color:#b38bff;box-shadow:0 0 0 3px #8a5cff33;background:linear-gradient(160deg,#8a5cff1f,#ff8a4f12)}#pvob .bcard:disabled{opacity:.45;cursor:default}
 #pvob .bcard .rec{position:absolute;top:-11px;right:14px;padding:3px 10px;border-radius:999px;background:#8a5cff;color:#fff;font:700 12px system-ui}
@@ -64,7 +61,7 @@ body.pv-ob #feedChip,body.pv-ob #chatChip,body.pv-ob #issChip{display:none!impor
 #pvob .btn{padding:9px 16px;border:0;border-radius:9px;background:#3d7bff;color:#fff;font:600 14px system-ui;cursor:pointer}#pvob .btn.sec{background:#ffffff1a}#pvob .btn:disabled{opacity:.55;cursor:default}
 #pvob .err{color:#ff8f8f;margin-top:10px}#pvob .done-all{text-align:center;padding:10px 0}#pvob .done-all b{font-size:30px;display:block}`;
 
-let G = null, me0 = null, busy = false, err = '', pickGender = null, pickTool = null, poll = null, view = null, busyMsg = '', obName = null, AP = null, apPick = null, apLinks = new Set(), pair = null, tgTimer = null, pickType = 'claude_code', pickBrain = null, SI = null, keyForm = false, signTimer = null, pickModel = null;  // pickModel: the open-source model chosen in step 2  // SI: a sign-in in progress {id, type, status, url, code}  // view: a step opened with Back
+let G = null, me0 = null, busy = false, err = '', pickTool = null, poll = null, view = null, busyMsg = '', obName = null, AP = null, apPick = null, apLinks = new Set(), pair = null, tgTimer = null, pickType = 'claude_code', pickBrain = null, SI = null, keyForm = false, signTimer = null, pickModel = null;  // pickModel: the open-source model chosen in step 2  // SI: a sign-in in progress {id, type, status, url, code}  // view: a step opened with Back
 
 const staffOf = () => (G && G.boss) || '';
 async function load() { try { const s = await api('GET', ''); G = s.guide || null; } catch (e) { G = null; } return G; }
@@ -132,7 +129,7 @@ export async function openOnboarding(me) {
   delete root.dataset.congrats; root.innerHTML = '<div class="w"><p class="muted">Loading…</p></div>';
   await load(); fab();
   if (!G) { root.innerHTML = '<div class="w"><p class="muted">Onboarding is not available here.</p><div class="row"><button class="btn sec" data-close>Close</button></div></div>'; return; }
-  pickGender = G.gender; pickTool = G.tool || 'browser'; err = ''; obName = null;
+  pickTool = G.tool || 'browser'; err = ''; obName = null;
   const b = !G.steps[1].done && !SI && ((G.brains || []).find(x => BR[x.type]) || (G.existing || []).find(x => x.status === 'failed') || (G.existing || [])[0]);  // a brain set up already (e.g. before a reload or a reset): show it
   if (b) { const ok = b.status === 'working' || (G.brains || []).some(x => x.id === b.id); SI = { id: b.id, type: b.type, name: b.name, status: ok ? 'verified' : 'existing', failed: b.status === 'failed' }; pickType = b.type; }
   draw();
@@ -146,7 +143,6 @@ function stepper() {
 }
 
 const ORDER = ['character', 'brain', 'tools', 'task'];
-const DEFAULT_NAME = { male: 'Alex', female: 'Mia' };  // step 1: the name goes with the look, unless they type their own
 const backBtn = id => ORDER.indexOf(id) > 0 ? `<button class="btn sec l" data-back-to="${ORDER[ORDER.indexOf(id) - 1]}">← Back</button>` : '';
 const BR = { claude_code: ['Claude Code', 'Advanced reasoning, coding and complex problem solving.', '✳', '#e07a4f'], codex: ['Codex', 'Fast and versatile for coding, planning and automation.', '◎', '#cfd8ea'],
   fireworks: ['Open-source models', 'DeepSeek, Qwen, MiniMax or GLM on Fireworks AI. Pay per token with your own key.', '◈', '#7fd1b9'] };
@@ -231,9 +227,8 @@ function body() {
   const s = (view && G.steps.find(x => x.id === view)) || G.steps.find(x => x.open), dis = busy ? ' disabled' : '';
   if (!s) return `<div class="done-all"><b>🎉</b><h4>You're all set</h4><p class="muted">${esc(G.name)} has a brain, a tool and a first task done. Keep going in Chat, or give ${esc(G.name)} more tools in Agent Settings → Tools.</p></div>
     <div class="row"><button class="btn" data-close>Close</button></div>`;
-  if (s.id === 'character') return `<h4>Meet your AI boss</h4><p class="muted">The Business Owner runs your AI team. Give them a name and choose how they look in the office.</p>
-    <label>Name<input data-name maxlength="40" value="${esc(obName ?? DEFAULT_NAME[pickGender] ?? 'Alex')}" autocomplete="off"></label>
-    <div class="gpick" data-gsel="${esc(pickGender)}">${[['male', '👨', 'Male'], ['female', '👩', 'Female']].map(([k, ic, l]) => `<button type="button" data-gender="${k}" class="gc${pickGender === k ? ' on' : ''}" aria-pressed="${pickGender === k}"><span class="gv"><canvas data-gc="${k}" width="220" height="260"></canvas></span><b>${ic} ${l}</b></button>`).join('')}</div>
+  if (s.id === 'character') return `<h4>Meet your AI boss</h4><p class="muted">The Business Owner runs your AI team. Choose a name for your AI boss.</p>
+    <label>Name<input data-name maxlength="40" value="${esc(obName ?? G.name ?? 'Alex')}" autocomplete="off"></label>
     <div class="row"><button class="btn" data-character${dis}>Save and continue</button></div>`;
   if (s.id === 'brain') return brainStep(dis);
   if (s.id === 'tools' && AP) return appPicker(dis);
@@ -248,7 +243,6 @@ function body() {
 
 function draw() {
   const root = document.getElementById('pvob'); if (!root || !G) return;
-  setTimeout(() => window.__pvCharPreview?.(), 0);  // the two characters draw themselves (main.js) while step 1 is shown
   const n = G.steps.filter(s => s.done).length;
   root.innerHTML = `<div class="w"><div class="hd"><h3>🚀 Onboarding</h3><span class="muted">${n} of ${G.steps.length} done</span><button class="x" data-close aria-label="Close">✕</button></div>
     ${stepper()}<div class="bd">${body()}${err ? `<p class="err" role="alert">${esc(err)}</p>` : ''}</div>
@@ -284,7 +278,7 @@ function bind(root) {
   addEventListener('focus', () => { if (AP && AP.groups && document.getElementById('pvob') && !busy) loadApps(); });  // back from a sign-in tab: fresh states
   bindModelHints(root);  // open-source models: the line under the model picker follows the choice
   root.addEventListener('change', e => { if (e.target.matches('.sign select[name="model"]')) { pickModel = e.target.value; return; } if (!e.target.matches('[data-hide]')) return; G.hidden = e.target.checked; api('POST', '/hide', { hidden: G.hidden }).catch(() => {}); });  // kept on the server
-  root.addEventListener('input', e => { if (e.target.matches('[data-name]')) { const v = e.target.value; obName = Object.values(DEFAULT_NAME).includes(v.trim()) ? null : v; } });  // their own name stays when they switch the look
+  root.addEventListener('input', e => { if (e.target.matches('[data-name]')) obName = e.target.value; });
   root.addEventListener('click', e => {
     const pk = e.target.closest('[data-ap-pick]'); if (pk && !busy && !e.target.closest('button')) { apPick = pk.dataset.apPick; draw(); return; }
     if (e.target === root) { if (root.dataset.congrats) seen(); root.remove(); return; }
@@ -295,9 +289,8 @@ function bind(root) {
     if (d.tgConnect != null) { const token = root.querySelector('[data-tg-token]').value.trim(); if (!token) { err = 'Paste the token from BotFather first.'; drawCongrats(); return; }
       return actC(async () => { await wapi('PUT', '/' + encodeURIComponent(staffOf()) + '/channel', { type: 'telegram_bot', token }); await load(); await getPair(); }, 'Connecting the bot…'); }
     if (d.tgPair != null) return actC(getPair);
-    if (d.gender) { const f = root.querySelector('[data-name]'); if (f && obName == null && Object.values(DEFAULT_NAME).includes(f.value.trim())) obName = null; pickGender = d.gender; draw(); return; }
     if (d.tool) { pickTool = d.tool; draw(); return; }
-    if (d.character != null) { const name = root.querySelector('[data-name]').value; return act(() => api('POST', '/character', { name, gender: pickGender }).then(() => { view = null; })); }
+    if (d.character != null) { const name = root.querySelector('[data-name]').value; return act(() => api('POST', '/character', { name }).then(() => { view = null; })); }
     if (d.btype) { pickType = d.btype; draw(); return; }
     if (d.backTo) { view = d.backTo; err = ''; draw(); return; }
     if (d.next != null) { view = null; draw(); return; }

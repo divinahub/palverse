@@ -197,7 +197,7 @@ SELF_HOSTED = os.environ.get('PV_EDITION', '') == 'self'
 VERSION = os.environ.get('PV_VERSION', '').strip() or '0.1.0'  # shown in the menu's System status
 SELF_OFF = ('/api/billing', '/api/departments', '/api/ra', '/api/admin/tenants', '/api/admin/backups', '/api/admin/settings', '/api/admin/signups',
             '/api/early-access', '/api/members', '/api/sb', '/api/ins', '/api/vm', '/api/transcripts', '/api/drive', '/api/mail/oauth')  # and palverse.io's apps: Website Builder, Customer Insights, Video Maker, Video Transcriber (their skills too: staff_wiring.SELF_OFF_SKILLS)
-SELF_DESIGN = {'theme': 'zen', 'ws': 'room', 'style': 'cartoon'}  # the public edition: always Zen Garden with blocky characters, no setup wizard
+ROBOT_DESIGN = {'look': 'robot', 'theme': 'night', 'ws': 'office', 'style': 'cartoon'}
 def self_off(p): return SELF_HOSTED and any(p == x or p.startswith(x + '/') or p.startswith(x + '?') for x in SELF_OFF)
 SITE_PAGES = os.environ.get('PV_SITE_PAGES', '1') != '0'  # palverse.io's own pages (early access, pricing, terms, learn); the self-hosted bundle: 0
 TRUSTED_PROXIES = max(1, int(os.environ.get('PV_TRUSTED_PROXIES', '1') or 1))  # reverse proxies in front of the API (Caddy, nginx...)
@@ -867,8 +867,8 @@ async def reset_workspace(T, role, email, confirm, brains=False):
         await BT.update_many({'bot': bid, 'revoked': False}, {'$set': {'revoked': True, 'revokedAt': n}})
         await INV.update_many({'bot': bid, 'status': 'pending'}, {'$set': {'status': 'revoked', 'revoked_at': n}})
         archive_local(bid); out['fired'].append(bid)
-    await TEN.update_one({'id': T}, {'$set': {'settings': await std_settings() | {'updated': n}, **({} if SELF_HOSTED else {'onboarding_pending': True}), 'reset_at': n, 'reset_by': email},
-                                     '$unset': {'departments': '', 'onboarding': '', **({} if keep else {'default_staff': ''})}})  # onboarding: the guide starts again
+    await TEN.update_one({'id': T}, {'$set': {'settings': await std_settings() | {'updated': n}, 'reset_at': n, 'reset_by': email},
+                                     '$unset': {'departments': '', 'onboarding_pending': '', 'onboarding': '', **({} if keep else {'default_staff': ''})}})  # onboarding: the guide starts again
     if not keep: await seed_default_staff(T)
     if brains:  # also the Brain Pool (the popup's optional item): its saved sign-ins go with it
         out['brains'] = [b['id'] for b in await reset_brains(A, T)]
@@ -1717,8 +1717,8 @@ async def setup_workspaces(owner, ws_name, name='', agent=''):
     if not SELF_HOSTED: await admin_workspace(owner)
     n = now_ms()
     if not await TEN.find_one({'id': DEF_T}):
-        await TEN.insert_one({'id': DEF_T, 'name': ws_name, 'owner_email': owner, 'created': n, **({} if SELF_HOSTED else {'onboarding_pending': True}),
-                              'settings': dict(SELF_DESIGN) if SELF_HOSTED else {'theme': 'zen', 'ws': 'room', 'style': 'realistic'}})
+        await TEN.insert_one({'id': DEF_T, 'name': ws_name, 'owner_email': owner, 'created': n,
+                              'settings': await std_settings()})
     else: await TEN.update_one({'id': DEF_T}, {'$set': {'name': ws_name}})
     await MEM.update_one({'tenant_id': DEF_T, 'email': owner}, {'$setOnInsert': {'tenant_id': DEF_T, 'email': owner, 'role': 'owner', 'status': 'active',
                          'invited_by': 'setup', 'name': name, 'created': n}}, upsert=True)
@@ -1799,8 +1799,7 @@ async def startup():
     elif not SELF_HOSTED: await admin_workspace(OWNER_EMAIL)
     elif not any(BOT_T.get(b['id']) == DEF_T for b in BOTS):  # set up before the edition had its own agent: give it the boss
         await TEN.update_one({'id': DEF_T}, {'$unset': {'default_staff': ''}}); await seed_default_staff(DEF_T)
-    if SELF_HOSTED and OWNER_EMAIL:  # an install set up earlier: the fixed design, and no setup wizard
-        await TEN.update_many({}, {'$set': {f'settings.{k}': v for k, v in SELF_DESIGN.items()}, '$unset': {'onboarding_pending': ''}})
+    await apply_robot_office(TEN)
     asyncio.create_task(pinger()); asyncio.create_task(idle_watch())
     if os.environ.get('PV_WORKERS', '1') != '0':  # PV_WORKERS=0: a local copy runs no background jobs
         asyncio.create_task(SWR.webhooks_migrate(sys.modules[__name__]))  # Telegram bots still in the old polling mode -> webhooks
@@ -1937,10 +1936,18 @@ async def metrics_api(req, p, method, au):
         return J(201, {'ok': True, 'stored': len(rows), 'metrics': [r['metric_id'] for r in rows]})
     return None
 
-async def std_settings():  # v97: new workspaces start with the default workspace's current design (theme / layout / character style)
-    if SELF_HOSTED: return dict(SELF_DESIGN)
-    d = ((await TEN.find_one({'id': DEF_T}, {'settings': 1})) or {}).get('settings') or {}
-    return {k: d[k] for k in ('theme', 'ws', 'style') if k in d} or {'theme': 'zen', 'ws': 'room', 'style': 'realistic'}
+async def std_settings():
+    return dict(ROBOT_DESIGN)
+
+
+async def apply_robot_office(tenants):
+    """Upgrade existing workspaces without replacing metrics or onboarding progress."""
+    fields = {f'settings.{key}': value for key, value in ROBOT_DESIGN.items()}
+    stale = [{key: {'$ne': value}} for key, value in fields.items()]
+    stale.append({'onboarding_pending': {'$exists': True}})
+    await tenants.update_many({'settings': None}, {'$set': {'settings': {}}})
+    return await tenants.update_many({'$or': stale}, {'$set': fields, '$unset': {'onboarding_pending': ''}})
+
 
 COOKIE = '; Max-Age={}; Path=/; HttpOnly; SameSite=Lax' + ('; Secure' if ORIGINS and all(o.startswith('https://') for o in ORIGINS) else '')  # plain http (no domain yet): browsers drop Secure cookies
 
@@ -2266,25 +2273,19 @@ async def handle(req: Request, full: str):
     if p == '/api/tenant/settings' and method == 'POST':  # v62: onboarding wizard (tenant owner)
         if role not in ('owner', 'admin'): return J(403, {'error': 'workspace owner/admin only'})
         o = await jbody(req) or {}; o = o if isinstance(o, dict) else {}
-        THW = {'cozy': 'room', 'modern': 'office', 'executive': 'office', 'cyber': 'office', 'zen': 'room', 'beach': 'resort'}  # v85: 6 styles -> base layout
-        th, st, ws = o.get('theme'), o.get('style'), o.get('ws')
-        if 'name' in o and th is None and st is None and ws is None:  # the workspace's name (shown on the room's sign, the menus)
+        if any(key in o for key in ('look', 'style', 'theme', 'ws')):
+            return J(404 if SELF_HOSTED else 400, {'error': 'This workspace uses Robot Office.'})
+        if 'name' in o:  # the workspace's name (shown on the room's sign, the menus)
             nm = re.sub(r'\s+', ' ', _s(o.get('name'), 60)).strip()
             if not nm: return J(400, {'error': 'enter a name (up to 60 characters)'})
             await TEN.update_one({'id': T}, {'$set': {'name': nm, 'renamed_by': email, 'renamed_at': now_ms()}})
             broadcast('activity', await activity(T, True), T)
             return J(200, {'ok': True, 'name': nm})
-        if 'metrics' in o and th is None and st is None and ws is None:  # v94: metrics bar config (pack, order, hidden, targets) for the workspace
+        if 'metrics' in o:  # v94: metrics bar config (pack, order, hidden, targets) for the workspace
             mc = o['metrics']
             if not isinstance(mc, dict) or len(dumps(mc)) > 6000: return J(400, {'error': 'metrics must be an object (max 6 KB)'})
             await TEN.update_one({'id': T}, {'$set': {'settings.metrics': mc, 'settings.updated': now_ms()}}); return J(200, {'ok': True})
-        if SELF_HOSTED and (th is not None or st is not None or ws is not None): return J(404, {'error': 'the workspace style is fixed in this edition'})
-        if th is None and ws is not None: th = {'resort': 'beach', 'office': 'modern', 'room': 'cozy'}.get(ws, '?')
-        if (th is None and st is None) or (th is not None and th not in THW) or (st is not None and st not in ('cartoon', 'realistic')): return J(400, {'error': 'theme cozy|modern|executive|cyber|zen|beach, style cartoon|realistic'})
-        sv = {'settings.updated': now_ms()}
-        if th: sv['settings.theme'] = th; sv['settings.ws'] = THW[th]
-        if st: sv['settings.style'] = st
-        await TEN.update_one({'id': T}, {'$set': sv, '$unset': {'onboarding_pending': ''}} if role == 'owner' else {'$set': sv}); return J(200, {'ok': True, 'theme': th, 'ws': THW.get(th), 'style': st})
+        return J(400, {'error': 'Expected workspace name or metrics.'})
     if p == '/api/tenant' and method == 'POST':
         o = await jbody(req) or {}; t = next((x for x in TS if x['id'] == o.get('tenant')), None)
         if not t: return J(403, {'error': 'not a member of that tenant'})
