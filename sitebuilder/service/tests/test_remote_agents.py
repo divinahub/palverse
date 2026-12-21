@@ -270,6 +270,25 @@ for o in ([{{'type': 'thread.started', 'thread_id': 'th-1'}}] if not resume else
                     'profile': profile, 'auth': 'login'}})), expected)
             self.assertEqual(read.call_count, 2)
 
+    async def test_chrome_hold_keeps_instance_alive(self):
+        pings = []; page = self.grid.page
+        self.grid.page = lambda sid: (pings.append(sid), page(sid))[1]
+        sid = data(await self.svc.chrome_new(Request({'tenant': 'acme', 'agent': 'alex'}), owner='acme'))['id']
+        for bad in (-1, 31, 'x', True):
+            self.assertEqual((await self.svc.chrome_hold(sid, Request({'tenant': 'acme', 'minutes': bad}), owner='acme')).status_code, 400)
+        self.assertEqual((await self.svc.chrome_hold(sid, Request({'tenant': 'acme', 'minutes': 5}), owner='other')).status_code, 404)  # not theirs
+        with unittest.mock.patch.object(RA, 'HOLD_PING_S', 0.05):
+            r = data(await self.svc.chrome_hold(sid, Request({'tenant': 'acme', 'minutes': 10}), owner='acme'))
+            self.assertEqual(r.get('minutes'), 10, r); self.assertGreater(r['held_until'], time.time() + 590)
+            n = len(pings); await asyncio.sleep(0.2)
+            self.assertGreater(len(pings), n)  # the Grid is asked for the page while nobody drives it
+            self.assertIsNone(data(await self.svc.chrome_hold(sid, Request({'tenant': 'acme', 'minutes': 0}), owner='acme'))['held_until'])
+            await asyncio.sleep(0); self.assertNotIn(sid, self.svc.holds)
+            await self.svc.chrome_hold(sid, Request({'tenant': 'acme', 'minutes': 10}), owner='acme')
+            self.assertEqual(data(await self.svc.chrome_close(sid, owner='acme')), {'ok': True})
+            await asyncio.sleep(0); self.assertNotIn(sid, self.svc.holds)  # closing ends the hold
+            self.assertEqual((await self.svc.chrome_hold(sid, Request({'tenant': 'acme', 'minutes': 5}), owner='acme')).status_code, 404)
+
     async def test_chrome_registry_and_actions(self):
         external = self.grid.new()  # started outside Palverse (e.g. from a Mac)
         r = data(await self.svc.chrome_new(Request({'tenant': 'palverse', 'label': 'research'})))

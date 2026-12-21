@@ -69,75 +69,6 @@ def tg_call(token, method, params=None, timeout=20, *, upload=None):
     return d.get('result')
 
 
-class TelegramProgress:
-    """One Telegram turn. Only fixed, user-facing labels leave the session."""
-    ACTIONS = {
-        'bash': 'Running a command', 'shell': 'Running a command',
-        'read': 'Reading a file', 'write': 'Writing a file', 'edit': 'Editing a file',
-        'edit files': 'Updating files', 'glob': 'Finding files', 'grep': 'Searching files',
-        'websearch': 'Searching the web', 'web search': 'Searching the web',
-        'webfetch': 'Reading a web page', 'skill': 'Loading a skill',
-        'agent': 'Working with another agent', 'task': 'Working with another agent',
-    }
-
-    def __init__(self, token, chat):
-        self.token, self.chat = token, chat
-        self.number = 0
-        self.ids = []
-        self.pending = []
-        self.sender = None
-
-    def update(self, events):
-        # The first poll includes the entire session, including earlier turns.
-        start = next((i + 1 for i in range(len(events)-1, -1, -1)
-                      if events[i].get('kind') in ('prompt', 'result')), 0)
-        for event in events[start:]:
-            kind = event.get('kind')
-            if kind == 'thinking':
-                label = 'Planning the next step'
-            elif kind == 'tool':
-                label = self.ACTIONS.get(str(event.get('name')).lower(), 'Using a connected tool')
-            else:
-                continue
-            self.number += 1
-            self.pending.append(f'{self.number}. {label}')
-        if self.pending and (self.sender is None or self.sender.done()):
-            self.sender = asyncio.create_task(self._send())
-
-    async def _send(self):
-        # Coalesce events from one poll, keeping Telegram I/O off the brain's polling path.
-        while self.pending:
-            batch, self.pending = self.pending[:60], self.pending[60:]
-            try:
-                msg = await asyncio.to_thread(tg_call, self.token(), 'sendMessage', {
-                    'chat_id': self.chat, 'disable_notification': True,
-                    'text': '⏳ In progress\n' + '\n'.join(batch)}, 5)
-                self.ids.append(msg['message_id'])
-            except Exception:
-                # Progress is best effort. A failed notification must not fail the turn.
-                return
-
-    async def clear(self):
-        self.pending.clear()
-        if self.sender:
-            await self.sender  # include a send that was in flight when the reply arrived
-        for start in range(0, len(self.ids), 100):
-            batch = self.ids[start:start + 100]
-            if len(batch) > 1:
-                try:
-                    await asyncio.to_thread(tg_call, self.token(), 'deleteMessages',
-                                            {'chat_id': self.chat, 'message_ids': batch}, 5)
-                    continue
-                except Exception:
-                    pass  # Fall back to individual deletion on older bot servers.
-            for mid in batch:
-                try:
-                    await asyncio.to_thread(tg_call, self.token(), 'deleteMessage',
-                                            {'chat_id': self.chat, 'message_id': mid}, 5)
-                except Exception as exc:
-                    print('Telegram progress cleanup', type(exc).__name__, flush=True)
-
-
 class TelegramBot:
     type, label = 'telegram_bot', 'Telegram bot'
     help = 'Create a bot with @BotFather, paste its token here, then open the bot in Telegram and send the link code.'
@@ -469,8 +400,6 @@ class SessionBrain(CLIBrain):
             if code != 200: raise WiringError(502, d.get('error') or 'Lost the Agent session.')
             events = d.get('events') or []
             after = d.get('next', after + len(events))
-            if d['session']['status'] == 'running' and ctx.get('progress'):
-                ctx['progress'].update(events)
             for e in events:
                 if e.get('kind') == 'result':  # tokens of this turn, for the reply's footer; model and context for the status line (Chat)
                     last = e; ctx['usage'] = e.get('usage'); ctx['turn'] = {k: e[k] for k in ('model', 'window', 'context', 'ms') if e.get(k)}
@@ -937,7 +866,10 @@ async def skills_catalog(A, fresh=False, tenant=None):
     cat = await system_skills(A, fresh)
     if cat is None or not tenant: return cat
     own = await tenant_skills(A, tenant, fresh)
-    return cat | {'skills': cat['skills'] + own.get('skills', []), 'invalid': {**cat.get('invalid', {}), **own.get('invalid', {})}}
+    tp = await tperm(A, tenant)  # Chrome / Video Maker / Video Transcriber skills only with their permission (tenant_admin.SKILL_GATES)
+    import tenant_admin as TADM
+    ok = (lambda x: True) if tp is None else (lambda x: TADM.skill_ok(tp, x.get('id')))
+    return cat | {'skills': [x for x in cat['skills'] if ok(x)] + own.get('skills', []), 'invalid': {**cat.get('invalid', {}), **own.get('invalid', {})}}
 
 
 _tenant_skills = {}  # tenant -> (at, {'skills', 'invalid'})
@@ -1666,9 +1598,6 @@ async def work(A, wire, ch, br, ctx):
     # this chat's own history: kept by Palverse, so a new brain or a lost session still knows the conversation
     ctx.setdefault('recent', ((await C(A).find_one({'wid': wire['id'], 'chat_id': chat}, {'_id': 0, 'log': 1})) or {}).get('log') or [])
     started = time.time()
-    progress = None
-    if isinstance(ch, TelegramBot):
-        progress = ctx['progress'] = TelegramProgress(lambda: ch.token(A, wire), chat)
     try:
         reply = await asyncio.wait_for(br.run(A, ctx), RUN_TIMEOUT + 60)
         try: await brain_outcome(A, wire)
@@ -1706,9 +1635,6 @@ async def work(A, wire, ch, br, ctx):
         tick.cancel()
         await C(A).update_one({'wid': wire['id'], 'chat_id': chat}, {'$set': {'busy': False, 'last_at': now_ms(), 'state': ctx['state']}})
         RUNS.pop((wire['id'], chat), None); RUN_CTX.pop((wire['id'], chat), None)
-        if progress:
-            ctx.pop('progress', None)
-            await progress.clear()
         if ctx.get('rotate_from'):
             try:
                 if note := await rotate_note(A, T, ctx['rotate_from']): await ch.send(A, wire, chat, note)
@@ -2157,14 +2083,21 @@ async def pool_api(A, req, path, method, tenant, owner=False, tp=None, email=Non
         brain = await P(A).find_one(query)
         if brain and brain.get('local_device') and brain.get('local_active'):
             raise WiringError(409, 'Remove this Brain in Palverse Agent.')
-        using = [w async for w in W(A).find({'brain.ref': match[1]}, {'staff': 1, 'tenant_id': 1})]  # every workspace it is shared with too
-        if using:
+        if not brain: raise WiringError(404, 'Brain instance not found.')
+        using = [w async for w in W(A).find({'brain.ref': match[1]}, {'id': 1, 'staff': 1, 'tenant_id': 1})]  # every workspace it is shared with too
+        body = await A.jbody(req, 1000)
+        if using and not (isinstance(body, dict) and body.get('detach') is True):  # the person confirmed the list of agents that lose it
             here = sorted(staff_name(A, w['staff']) for w in using if w['tenant_id'] == tenant); away = len(using) - len(here)
             who = here + ([f'{away} agent{"s" if away != 1 else ""} in other workspaces'] if away else [])
             raise WiringError(409, 'This brain is in use. Detach it first from: ' + ', '.join(who) + '.')
         result = await P(A).delete_one(query)
         if result.deleted_count:
-            return A.J(200, {'ok': True})
+            detached = 0
+            if using:  # those agents are left without a brain, as with Detach on each of them
+                r = await W(A).update_many({'brain.ref': match[1]}, {'$set': {'brain': {}, 'updated': now_ms(), 'by': email}})
+                detached = r.modified_count
+                await reset_chats(A, {'wid': {'$in': [w['id'] for w in using]}}, "the agent's brain was deleted")
+            return A.J(200, {'ok': True, 'detached': detached})
     return A.J(404, {'error': 'Brain instance not found.'})
 
 
@@ -2297,17 +2230,24 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
             listed = [b for b in pool.values() if b.get('tenant_id') == tenant or tenant in (b.get('shared_with') or []) or b['id'] in refs]
             rot = await rotation(A, tenant)
             listed = ordered(listed, rot['order'])  # the Brain Pool's order (auto-rotate)
-            assigned = {}
+            assigned, users = {}, {}
             async for w in W(A).find({'brain.ref': {'$in': [b['id'] for b in listed]}}):  # agents in every workspace that uses it
                 ref = w['brain']['ref']
                 assigned[ref] = assigned.get(ref, 0) + 1
+                users.setdefault(ref, []).append(w)
             tids = {t for b in listed for t in [b.get('tenant_id'), *(b.get('shared_with') or [])] if t}
+            tids |= {w['tenant_id'] for ws in users.values() for w in ws if w.get('tenant_id')}
             tname = {t['id']: t.get('name') or t['id'] async for t in A.db.tenants.find({'id': {'$in': sorted(tids)}}, {'id': 1, 'name': 1})}
             share_info = lambda b: ({'shared_from': tname.get(b['tenant_id'], b['tenant_id'])} if b.get('tenant_id') != tenant else
                                     {'shared_with': [{'id': t, 'name': tname.get(t, t)} for t in b.get('shared_with') or []]})
             import devices
             devs = {d['id']: d['name'] async for d in devices.devs(A).find({'id': {'$in': [b['local_device'] for b in listed if b.get('local_device')]}}, {'id': 1, 'name': 1})}
             computer = lambda b: {'computer': devs.get(b['local_device']) or ''} if b.get('local_device') else {}  # where a local brain runs
+            # who loses the brain if it is deleted (Delete brain lists them to confirm): every workspace for a brain this one owns
+            # (or the platform owner), only this workspace's agents for one shared in from elsewhere
+            used_by = lambda b: {'used_by': sorted(({'name': staff_name(A, w['staff'])} | ({} if w['tenant_id'] == tenant else {'workspace': tname.get(w['tenant_id'], w['tenant_id'])})
+                                                    for w in users.get(b['id'], []) if owner or b.get('tenant_id') == tenant or w['tenant_id'] == tenant),
+                                                   key=lambda u: ('workspace' in u, u.get('workspace', ''), u['name']))}  # this workspace's agents first
             fallback = min((b for b in listed if b.get('local_active') and b['tenant_id'] == tenant),
                            key=lambda b: (b['created'], b['id']), default=None)
             for staff_id, row in rows.items():
@@ -2323,7 +2263,7 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
             import devices as DEV
             return A.J(200, {'workspace': tenant, 'reply_footer': await footer_enabled(A, {'tenant': tenant, 'email': email}), 'rotation': rot, 'computers': await DEV.devs(A).count_documents({'tenant_id': tenant}),  # none: Agent Settings hides Computers
                              'agent_host': agent_host,  # Claude Code / Codex / Fireworks brains run there; AI API (direct) does not
-                             'pool': [pool_public(A, b) | {'assigned_count': assigned.get(b['id'], 0)} | share_info(b) | computer(b) for b in listed],
+                             'pool': [pool_public(A, b) | {'assigned_count': assigned.get(b['id'], 0)} | share_info(b) | computer(b) | used_by(b) for b in listed],
                              'channels': [{'type': c.type, 'label': c.label, 'help': c.help} for c in CHANNELS.values()],
                              'auth_methods': auth_methods(owner),
                              'brains': [{'type': b.type, 'label': b.label, 'help': b.help,  # pool brains: every workspace adds its own (platform console)

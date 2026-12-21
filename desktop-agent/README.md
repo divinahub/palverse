@@ -24,6 +24,9 @@ recent actions, Unpair, and **Run as a service**: a LaunchAgent (`~/Library/Laun
 `~/Library/Logs/Palverse Agent.log`) that starts it at login and keeps it running without a Terminal window. As a service the
 macOS permissions belong to `python3`, not Terminal. Only one copy runs at a time.
 
+From a terminal: `python3 palverse_agent.py service on` installs the same login service (`service off` removes it, `service status`
+shows it); pair first, and keep `palverse_agent.py` where it is.
+
 Without the service, keep the window open while agents may use the computer; Ctrl+C stops it (agents then see it as offline). `mode auto` lets allowed
 agents act without the dialog; `folders add ~/Documents/Reports` widens what they may read and write (default `~/Palverse`).
 Remove the computer in Palverse to revoke it at once.

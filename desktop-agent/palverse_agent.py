@@ -25,7 +25,7 @@ import threading
 import argparse, base64, ctypes, ctypes.util, getpass, hashlib, http.client, json, os, platform, re, signal, socket, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
 from pathlib import Path
 
-VERSION = '0.9.10'
+VERSION = '0.9.11'
 PROTOCOL = 1
 DEFAULT_SERVER = 'https://palverse.io'
 MAC = sys.platform == 'darwin'
@@ -1430,6 +1430,32 @@ def reap_local_browsers(c):
             close_local_browser(profile)
 
 
+# Native input (WebDriver actions), as on the agent host (sitebuilder/service/remote_agents.py input_actions).
+INPUT_KEYS = {'Enter': '\ue007', 'Tab': '\ue004', 'Escape': '\ue00c', 'Backspace': '\ue003', 'Delete': '\ue017', 'Space': ' ',
+              'ArrowUp': '\ue013', 'ArrowDown': '\ue015', 'ArrowLeft': '\ue012', 'ArrowRight': '\ue014',
+              'PageUp': '\ue00e', 'PageDown': '\ue00f', 'Home': '\ue011', 'End': '\ue010'}
+
+
+def input_actions(o):
+    kind = o.get('kind') if isinstance(o, dict) else None
+    if kind == 'click':
+        x, y = o.get('x'), o.get('y')
+        if not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 4000 for v in (x, y)):
+            raise ValueError('Send x and y as whole numbers (pixels from the top-left of the screenshot).')
+        return [{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'}, 'actions': [
+            {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': x, 'y': y},
+            {'type': 'pointerDown', 'button': 0}, {'type': 'pointerUp', 'button': 0}]}]
+    if kind == 'type':
+        text = o.get('text')
+        if not isinstance(text, str) or not text or len(text) > 2000: raise ValueError('Send the text to type (up to 2,000 characters).')
+        return [{'type': 'key', 'id': 'keys', 'actions': [a for c in text for a in ({'type': 'keyDown', 'value': c}, {'type': 'keyUp', 'value': c})]}]
+    if kind == 'key':
+        k = INPUT_KEYS.get(o.get('key'))
+        if not k: raise ValueError('Unknown key. Use one of: ' + ', '.join(INPUT_KEYS) + '.')
+        return [{'type': 'key', 'id': 'keys', 'actions': [{'type': 'keyDown', 'value': k}, {'type': 'keyUp', 'value': k}]}]
+    raise ValueError("Send kind 'click', 'type' or 'key'.")
+
+
 def local_chrome(args):
     profile = args['profile']
     if not re.fullmatch(r'pv_[0-9a-f]{32}', profile):
@@ -1446,7 +1472,7 @@ def local_chrome(args):
         if LOCAL_BROWSERS:
             raise RuntimeError('Another agent has a local Chrome window open. Try again after it closes.')
         return {'id': start_local_browser(profile)['id']}
-    match = re.fullmatch(r'/([0-9a-f]{32})(?:/(open|text|screenshot|js))?', path)
+    match = re.fullmatch(r'/([0-9a-f]{32})(?:/(open|text|screenshot|js|input|hold))?', path)
     if not match or not browser or match[1] != browser['id']:
         raise RuntimeError('Local Chrome instance not found. Start a new window.')
     browser['at'] = time.monotonic()
@@ -1458,8 +1484,15 @@ def local_chrome(args):
     if method == 'DELETE' and not match[2]:
         close_local_browser(profile)
         return {'ok': True}
+    if method == 'POST' and match[2] == 'hold':  # waiting for the person (OTP): push the idle close out by that many minutes
+        minutes = min(max(float(body.get('minutes', 15)), 0), 30)
+        browser['at'] = time.monotonic() + max(minutes * 60 - LOCAL_BROWSER_IDLE, 0)
     if method == 'POST' and match[2] == 'js':
         return {'result': send('POST', '/execute/sync', {'script': body['script'], 'args': []})}
+    if method == 'POST' and match[2] == 'input':
+        send('POST', '/actions', {'actions': input_actions(body)}, timeout=30)
+        send('DELETE', '/actions')
+        time.sleep(1)
     if method == 'POST' and match[2] == 'open':
         url = urlparse(body['url'])
         if url.scheme not in ('http', 'https') or not url.hostname or url.username is not None or url.password is not None:
@@ -1469,8 +1502,10 @@ def local_chrome(args):
     if match[2] == 'text':
         text = send('POST', '/execute/sync', {'script': "return document.body?.innerText || ''", 'args': []})
         return page | {'text': text[:50000], 'truncated': len(text) > 50000}
-    if match[2] in ('open', 'screenshot'):
+    if match[2] in ('open', 'screenshot', 'input'):
         return page | {'screenshot': send('GET', '/screenshot')}
+    if match[2] == 'hold':
+        return page
     raise ValueError('Unknown local Chrome request.')
 
 
@@ -2147,6 +2182,23 @@ def cmd_unpair(a):
     c = load(); c.pop('token', None); c.pop('device', None); save(c); print('Forgotten on this computer. Remove it in Palverse too (Agent Settings → Computers).')
 
 
+def cmd_service(a):
+    """Start at login without a window (a macOS LaunchAgent that launchd restarts if it stops): service on | off | status."""
+    if not MAC: sys.exit('The login service is for macOS. On Linux, use the systemd unit in INSTALL-SOP.md.')
+    if a.op == 'on':
+        if not load().get('token'): sys.exit('Pair first: python3 palverse_agent.py pair CODE')
+        service_install()
+        print(f'Installed: Palverse Agent now starts at login and restarts if it stops. Log: ~/Library/Logs/Palverse Agent.log\n'
+              f'It runs {Path(__file__).resolve()}: keep the file there, or run "service on" again after moving it.\n'
+              'Stop any copy running in a Terminal window (Ctrl+C): only one copy runs at a time.')
+    elif a.op == 'off':
+        service_remove(); print('Removed: it no longer starts at login.')
+    else:
+        r = subprocess.run(['launchctl', 'print', f'gui/{os.getuid()}/{LABEL}'], capture_output=True, text=True)
+        state = next((l.split('=', 1)[1].strip() for l in r.stdout.splitlines() if l.strip().startswith('state =')), None)
+        print(f'Installed, {state}' if service_installed() and state else 'Installed, not loaded' if service_installed() else 'Not installed')
+
+
 def brain_login_command(instance):
     binary = local_binary(LOCAL_BRAIN_TYPES[instance['type']])
     args = ['auth', 'login'] if instance['type'] == 'claude_code' else ['login', '--device-auth']
@@ -2227,11 +2279,12 @@ def main():
     sub.add_parser('mode').add_argument('mode', choices=('ask', 'auto'))
     sub.add_parser('proxy').add_argument('url', nargs='?', help='http://host:port, or off')
     sub.add_parser('session').add_argument('minutes', type=int)
+    sub.add_parser('service', help='macOS: start at login and restart if it stops').add_argument('op', nargs='?', choices=('on', 'off', 'status'), default='status')
     p = sub.add_parser('folders'); p.add_argument('op', nargs='?', choices=('add', 'remove')); p.add_argument('path', nargs='?')
     a = ap.parse_args()
     if a.cmd == 'version': print(VERSION); return
     {'pair': cmd_pair, 'status': cmd_status, 'mode': cmd_mode, 'folders': cmd_folders, 'unpair': cmd_unpair, 'session': cmd_session, 'proxy': cmd_proxy,
-     'ui': cmd_ui, 'brain-login': cmd_brain_login, 'doctor': cmd_doctor}.get(a.cmd, cmd_run)(a)
+     'ui': cmd_ui, 'service': cmd_service, 'brain-login': cmd_brain_login, 'doctor': cmd_doctor}.get(a.cmd, cmd_run)(a)
 
 
 if __name__ == '__main__':

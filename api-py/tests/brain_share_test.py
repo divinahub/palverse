@@ -46,7 +46,19 @@ async def main():
     await SW.W(A).insert_many([{'id': 'd1', 'tenant_id': 't1', 'staff': 'alex', 'brain': {'ref': B}}, {'id': 'd2', 'tenant_id': 't2', 'staff': 'mia', 'brain': {'ref': B}}])
     try: await SW.pool_api(A, Req(), f'{SW.POOL}/{B}', 'DELETE', 't1', email='ada@x.io'); raise AssertionError('deleted a brain in use')
     except SW.WiringError as e: assert e.code == 409 and str(e) == 'This brain is in use. Detach it first from: Alex, 1 agent in other workspaces.', e
-    assert await SW.P(A).find_one({'id': B}); await SW.W(A).delete_many({'id': {'$in': ['d1', 'd2']}})
+    assert await SW.P(A).find_one({'id': B})
+    # the listing names who would lose it (this workspace first, then others with their workspace) for Delete to confirm
+    A.OWNER_EMAIL, A.ORIGINS, A.BOT_T, A.tbots = 'captain@x.io', ['https://palverse.io'], {'alex': 't1', 'mia': 't2'}, lambda T: [b for b in A.BOTS if A.BOT_T.get(b['id']) == T]
+    meta = json.loads((await SW.settings(A, Req(), SW.BASE, 'GET', 'ada@x.io', 't1', 'owner')).body)
+    assert next(b for b in meta['pool'] if b['id'] == B)['used_by'] == [{'name': 'Alex'}, {'name': 'mia', 'workspace': 'Fabrikam'}], meta['pool']
+    # confirmed (detach: true): every agent using it is left without a brain, then it is deleted
+    B2 = 'brain_' + 'c' * 32
+    await SW.P(A).insert_one({'id': B2, 'tenant_id': 't1', 'name': 'Spare', 'type': 'claude_code'})
+    await SW.W(A).update_many({'id': {'$in': ['d1', 'd2']}}, {'$set': {'brain': {'ref': B2}}})
+    j = json.loads((await SW.pool_api(A, Req({'detach': True}), f'{SW.POOL}/{B2}', 'DELETE', 't1', email='ada@x.io')).body)
+    assert j == {'ok': True, 'detached': 2}, j
+    assert not await SW.P(A).find_one({'id': B2}) and await SW.W(A).count_documents({'brain.ref': B2}) == 0
+    await SW.W(A).delete_many({'id': {'$in': ['d1', 'd2']}})
 
     A.ORIGINS, A.OWNER_EMAIL = ['https://palverse.io'], 'captain@x.io'
     # Edit brain: name and model, each optional; the revision stays, so chats keep their conversation

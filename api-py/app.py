@@ -55,6 +55,9 @@ BRAND_CT = {'.ico': 'image/x-icon', '.png': 'image/png', '.webp': 'image/webp', 
 LOGIN = open(f'{APP}/login.html', encoding='utf-8').read()
 try: SETUP_HTML = open(f'{APP}/setup.html', encoding='utf-8').read()  # first-run setup and invite links (accounts.py)
 except Exception: SETUP_HTML = '<h1>setup page missing</h1>'
+CLOUD_URL = os.environ.get('PV_CLOUD_URL', '').rstrip('/')  # Palverse Cloud's address for the website's links ('' = this site; later https://cloud.palverse.io)
+try: HOME_HTML = open(f'{APP}/home.html', encoding='utf-8').read().replace('__CLOUD__', CLOUD_URL)  # 2026-12-21: palverse.io's website, / when signed out
+except Exception: HOME_HTML = None
 try: PAGES_HTML = open(f'{APP}/pages.html', encoding='utf-8').read()  # v203: /pricing /terms /privacy /refund
 except Exception: PAGES_HTML = '<!doctype html><title>Palverse</title>'
 try: CLAIM_HTML = open(f'{APP}/claim.html', encoding='utf-8').read()
@@ -829,7 +832,7 @@ async def reset_preview(T, role, email):
     if (nb := await RL._agent_host(A, T)) is not None:  # the agents' own files on the agent host
         size = f'{nb / 1048576:.1f} MB' if nb >= 1048576 else f'{max(1, nb // 1024)} KB' if nb else 'empty now'
         items.append({'id': 'files', 'label': f'Every agent\'s workspace deleted: its files ({size}), AGENT.md instructions and browser sign-ins'})
-    if not SELF_HOSTED: items.append({'id': 'look', 'label': 'office look and departments back to the defaults; setup runs again'})
+    if not SELF_HOSTED: items.append({'id': 'look', 'label': 'reset metrics and departments and restart onboarding'})
     brains = [{'id': b['id'], 'name': b.get('name') or b['id']} for b in await reset_brains(A, T)]
     return J(200, {'items': items, 'brains': brains,
                    'kept': 'Issues, chat history, websites, public files, connectors, MCP servers' + ('' if SELF_HOSTED else ', members and billing') + ' are kept.'})
@@ -840,7 +843,7 @@ async def reset_workspace(T, role, email, confirm, brains=False):
     - Channels & brains: every staff's channel is disconnected (Telegram webhook removed), its brain, tools (e.g. Shell), MCP choice,
       automations and chat sessions are cleared.
     - AI staff: every hire is fired and every staff archived (keys revoked), except Alex (Business Owner), who is added if missing.
-    - Office look: theme / layout / character style / metrics bar back to the defaults, departments cleared, setup wizard shown again.
+    - Restore Robot Office defaults, clear departments and restart onboarding.
     Kept: issues, chat history, websites, files, insights data, members, billing and the workspace MCP servers."""
     if role not in ('owner', 'admin') and email != OWNER_EMAIL: return J(403, {'error': 'workspace owner or admin only'})
     tn = await TEN.find_one({'id': T}, {'_id': 0, 'name': 1})
@@ -945,6 +948,17 @@ async def send_email(to, subject, body):
 TEAM_SIZES = ('1-5', '6-20', '21-50', '50+'); ea_tries: dict = {}
 EMAIL_RE = re.compile(r'[^@\s]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}')
 def slugify(x): return (re.sub(r'[^a-z0-9]+', '-', x.lower()).strip('-')[:40].strip('-')) or 'team'
+async def new_workspace(name, owner, owner_name, by, extra=None):
+    """A new workspace with its owner, versions and Alex (the Business Owner) -> its id (a free slug from the name)."""
+    base = slugify(name); sl = base; k = 2
+    while await TEN.find_one({'id': sl}) or sl in BOT_T.values() or sl in ('api', 'admin', 'login', 'palverse', 'cloud', 'www'): sl = f'{base}-{k}'; k += 1
+    n = now_ms()
+    await TEN.insert_one({'id': sl, 'name': name, 'owner_email': owner, 'created': n, 'settings': await std_settings(), **(extra or {})})
+    await MEM.update_one({'tenant_id': sl, 'email': owner}, {'$setOnInsert': {'tenant_id': sl, 'email': owner, 'role': 'owner', 'invited_by': by, 'status': 'active', 'name': owner_name, 'created': n}}, upsert=True)
+    if not await VER.count_documents({'tenant_id': sl}):
+        await VER.insert_many([{'tenant_id': sl, 'name': '1.0.1', 'status': 'current', 'notes': '', 'order': 1, 'created': n}, {'tenant_id': sl, 'name': '1.0.2', 'status': 'upcoming', 'notes': '', 'order': 2, 'created': n}])
+    await seed_default_staff(sl)  # Alex (Business Owner) is the only AI staff a new workspace starts with
+    return sl
 async def admin_api(req, p, method, email, T, TS):
     parts = p.split('/')  # ['', 'api', 'admin', x, id, y]
     if p == '/api/admin/tenant' and method == 'PATCH':  # v60: current tenant's logo_url (flag) / display name
@@ -2168,7 +2182,7 @@ async def handle(req: Request, full: str):
     if p == '/api/mcp/client.json' and method in ('GET', 'HEAD'):  # Palverse's OAuth client ID metadata document (mcp_pool.client_document): public, fetched by MCP sign-in servers
         import mcp_pool as _MP
         return send(200, dumps(_MP.client_document(sys.modules[__name__])), {'content-type': 'application/json', 'cache-control': 'public, max-age=3600', 'access-control-allow-origin': '*'})
-    if p == '/api/auth/config': return J(200, {'firebase': {k: FBCFG[k] for k in ('apiKey', 'authDomain', 'projectId', 'appId', 'messagingSenderId', 'storageBucket', 'measurementId') if k in FBCFG}, 'passwordLogin': bool(AUTHCFG.get('passwordLogin')), 'devLogin': DEV_LOGIN, 'password': PASSWORD_LOGIN, 'setup': OWNER_EMAIL is None})
+    if p == '/api/auth/config': return J(200, {'firebase': {k: FBCFG[k] for k in ('apiKey', 'authDomain', 'projectId', 'appId', 'messagingSenderId', 'storageBucket', 'measurementId') if k in FBCFG}, 'passwordLogin': bool(AUTHCFG.get('passwordLogin')), 'devLogin': DEV_LOGIN, 'password': PASSWORD_LOGIN, 'setup': OWNER_EMAIL is None, 'signup': globals().get('CLOUD_SIGNUP', False), 'google': not globals().get('CLOUD_PASSWORD_ONLY', False)})  # signup: palverse.io's Create account (email code)
     if p == '/api/auth/firebase' and method == 'POST':
         if limited(ip): return J(429, {'error': 'too many attempts'})
         o = await jbody(req); tok = str((o.get('idToken') if isinstance(o, dict) else None) or '')
@@ -2180,7 +2194,8 @@ async def handle(req: Request, full: str):
         await MEM.update_many({'email': em, 'status': 'invited'}, {'$set': {'status': 'active', 'joined': now_ms(), **({'name': nm} if nm else {})}})
         if nm: await MEM.update_many({'email': em}, {'$set': {'name': nm}})
         print('google login ok', em, flush=True)
-        return send(200, dumps({'ok': True, 'email': em}), {'content-type': 'application/json', 'set-cookie': session_cookie(em)})
+        needs_pw = False
+        return send(200, dumps({'ok': True, 'email': em, 'needs_password': needs_pw}), {'content-type': 'application/json', 'set-cookie': session_cookie(em)})
     if p == '/api/auth/dev' and method == 'POST' and DEV_LOGIN:  # local development: no Google (DEV_LOGIN is checked at start)
         o = await jbody(req) or {}; em = str(o.get('email') or '').strip().lower() if isinstance(o, dict) else ''
         if not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', em): return J(400, {'error': 'enter an email address'})
@@ -2240,6 +2255,8 @@ async def handle(req: Request, full: str):
     if p == '/login': return send(200, LOGIN, {'content-type': CT['.html'], 'cache-control': 'no-store'})
     ck = req.headers.get('cookie', ''); email = valid(ck)
     TS = await user_tenants(email) if email else []
+    if p in ('/', '/home') and HOME_HTML and SITE_PAGES and not SELF_HOSTED and (p == '/home' or not (email and TS)):  # the website; signed in, / is the office
+        return send(200, HOME_HTML, {'content-type': CT['.html'], 'cache-control': 'no-store'})
     if SELF_HOSTED: TS = [t for t in TS if t['id'] != ADMIN_T] or TS  # one workspace: the platform console is not shown (an older install has one)
     if not email or not TS:
         r = J(401, {'error': 'login required'}) if p.startswith('/api/') else send(302, b'', {'location': '/login', 'cache-control': 'no-store'})

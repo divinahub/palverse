@@ -8,7 +8,17 @@ import re
 # 2026-12-14: the apps a workspace may turn on (Tools); each brings tools its agents can be given. Facebook Post Writer retired.
 HIRES = (('sitebuilder', 'Website Builder'), ('insights', 'Customer Insights'), ('videomaker', 'Video Maker'), ('transcripts', 'Video Transcriber'))
 CHANNELS = (('telegram', 'Telegram'), ('whatsapp', 'WhatsApp'), ('zalo', 'Zalo'), ('facebook', 'Facebook'), ('ingest', 'Ingest API'))
-BRAINS = (('pool', 'Own brain pool'), ('custom_agents', 'Custom AI agents'), ('tools', 'Tools & skills'), ('mcp', 'MCP servers'))
+BRAINS = (('pool', 'Own brain pool'), ('custom_agents', 'Custom AI agents'), ('tools', 'Tools & skills'), ('mcp', 'MCP servers'),
+          ('chrome', 'Chrome browser tools'))  # 2026-12-21: off for free sign-ups (FREE_PERMS)
+# A free Palverse Cloud sign-up (app.py self_signup) starts with these saved: no Chrome, no Video Maker or Video Transcriber.
+FREE_PERMS = {'hire': {'videomaker': False, 'transcripts': False}, 'brains': {'chrome': False}}
+# Skills that come with a permission: a workspace without it neither sees nor runs them (staff_wiring.skills_catalog).
+SKILL_GATES = {'remote-chrome': ('brains', 'chrome'), 'browser': ('brains', 'chrome'),
+               'video-maker': ('hire', 'videomaker'), 'images': ('hire', 'videomaker'), 'speech': ('hire', 'videomaker'),
+               'transcriber': ('hire', 'transcripts')}
+def skill_ok(p, sid):
+    g = SKILL_GATES.get(sid)
+    return not g or bool((p.get(g[0]) or {}).get(g[1]))
 # The workspace owner's own use of paired computers from Computers (devices.owner_action, desktop_view). Off until the console turns it on.
 COMPUTERS = (('desktop', 'Remote Desktop & screenshots'), ('cli', 'Command line (CLI)'))
 # Shell commands offered in the console, by group. A command allows that program with any arguments (Bash(<cmd>:*)).

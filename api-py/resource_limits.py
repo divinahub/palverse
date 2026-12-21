@@ -8,6 +8,9 @@
   computers     3: paired computers (Palverse Agent)
 
 Things already over a limit stay; only adding more is refused. Usage is shown in ⚙ → Account → Usage (GET /api/billing `resources`).
+
+A workspace may carry its own tighter limits in tenants.res_limits (Palverse Cloud's free sign-ups, 2026-12-21: FREE below):
+  disk 100 MB, and `brains` 1: every brain of the workspace together (Cloud, Local and Direct API brains).
 """
 import asyncio, time
 
@@ -15,6 +18,8 @@ GB = 1024 ** 3
 RES = (('disk', 'Disk used', GB), ('cloud_brains', 'Cloud Brains', 1), ('local_brains', 'Local Brains (via Palverse Agent)', 3), ('computers', 'Computers', 3))
 LIMITS = {k: v for k, _, v in RES}
 NAMES = {k: n for k, n, _ in RES}
+MB = 1024 ** 2
+FREE = {'disk': 100 * MB, 'brains': 1}  # tenants.res_limits of a workspace made by free sign-up (app.py self_signup)
 CACHE_S = 60  # disk usage is summed at most once a minute per workspace (file stats + the agent host)
 _disk = {}    # tenant -> (time, {'bytes', 'parts', 'partial'})
 
@@ -72,34 +77,53 @@ async def local_brains(A, T):
     return await A.db.staff_brains.count_documents({'tenant_id': T, 'local_device': {'$in': devs}}) if devs else 0
 
 
-async def limits(A):
-    """The limits now: the defaults above, with the brain limits saved in System Settings."""
+async def limits(A, T=None):
+    """The limits now: the defaults above, with the brain limits saved in System Settings; with T, that workspace's own
+    tighter ones (tenants.res_limits) on top."""
     import system_settings as SS
-    return LIMITS | await SS.limits(A)
+    out = LIMITS | await SS.limits(A)
+    if T:
+        t = await A.db.tenants.find_one({'id': T}, {'_id': 0, 'res_limits': 1}) or {}
+        own = t.get('res_limits') if isinstance(t.get('res_limits'), dict) else {}
+        for k, v in own.items():
+            if isinstance(v, int) and not isinstance(v, bool) and v >= 0: out[k] = min(v, out[k]) if k in out else v
+    return out
 
 
 async def counts(A, T):
-    return {'cloud_brains': await A.db.staff_brains.count_documents({'tenant_id': T, 'local_device': {'$exists': False}, 'type': {'$ne': 'api'}}),  # API brains use no agent host
-            'local_brains': await local_brains(A, T), 'computers': await A.db.devices.count_documents({'tenant_id': T})}
+    cloud, local = (await A.db.staff_brains.count_documents({'tenant_id': T, 'local_device': {'$exists': False}, 'type': {'$ne': 'api'}}),  # API brains use no agent host
+                    await local_brains(A, T))
+    api = await A.db.staff_brains.count_documents({'tenant_id': T, 'local_device': {'$exists': False}, 'type': 'api'})
+    return {'cloud_brains': cloud, 'local_brains': local, 'brains': cloud + local + api, 'computers': await A.db.devices.count_documents({'tenant_id': T})}
 
 
 async def usage(A, T):
     """For the Usage panel: {names, limits, usage, disk_parts, partial}."""
     d = await disk(A, T)
-    return {'names': NAMES, 'limits': await limits(A), 'usage': {'disk': d['bytes'], **await counts(A, T)}, 'disk_parts': d['parts'], 'partial': d['partial']}
+    L, c = await limits(A, T), await counts(A, T)
+    if 'brains' not in L: c.pop('brains')  # only a workspace with its own total-brain limit shows the total
+    return {'names': NAMES | ({'brains': 'Brains (all kinds)'} if 'brains' in L else {}), 'limits': L, 'usage': {'disk': d['bytes'], **c},
+            'disk_parts': d['parts'], 'partial': d['partial']}
 
 
 async def check(A, T, what, adding=1):
     """Raise LimitError when the workspace may not add `adding` more of `what` (bytes for disk)."""
     if getattr(A, 'SELF_HOSTED', False): return  # the self-hosted edition: its owner's own server, no limits
+    L = await limits(A, T)
     if what == 'disk':
         used = (await disk(A, T))['bytes']
-        if used + max(0, adding) > LIMITS['disk']:
-            raise LimitError(f'This workspace has used {gb(used)} of its {gb(LIMITS["disk"])} of storage'
+        if used + max(0, adding) > L['disk']:
+            raise LimitError(f'This workspace has used {gb(used)} of its {gb(L["disk"])} of storage'
                              + (f' and this needs {gb(adding)} more' if adding > 1024 ** 2 else '') + '. Remove files you no longer need '
                              '(agent workspaces, public files, Video Maker media) first. See ⚙ → Account → Usage.', 507)
         return
-    used, n = (await counts(A, T))[what], (await limits(A))[what]
+    c = await counts(A, T)
+    if what in ('cloud_brains', 'local_brains', 'brains') and 'brains' in L and c['brains'] + adding > L['brains']:
+        n = L['brains']
+        raise LimitError(f'The free Palverse Cloud plan has {n} brain{"s" if n != 1 else ""}. Delete the one you have first to add another.'
+                         if n == 1 else f'This workspace can have {n} brains. Delete one first.')
+    if what == 'brains': return
+    used, n = c[what], L[what]
     if used + adding > n:
         s = 's' if n != 1 else ''
         raise LimitError({'cloud_brains': 'Cloud Brains are turned off for workspaces. Run brains on your own computers with Palverse Agent.' if not n else

@@ -135,11 +135,9 @@ function brainUsers(b) {
   return {here, elsewhere: Math.max(0, (b.assigned_count || 0) - here.length)};
 }
 const brainName = b => b.name + (b.local && b.computer ? ` · ${b.computer}` : '');  // a local brain says which computer it runs on
-// Why a brain cannot be deleted / edited here ('' = it can).
+// Why a brain cannot be deleted / edited here ('' = it can). A brain in use can: Delete lists its agents to confirm.
 function noDelete(b) {
   if (b.shared_from) return `Shared from ${b.shared_from}. Only that workspace can delete it.`;
-  const {here, elsewhere} = brainUsers(b), other = elsewhere ? `${elsewhere} agent${elsewhere === 1 ? '' : 's'} in other workspaces` : '';
-  if (b.assigned_count) return `In use. Detach it first from: ${[...here, other].filter(Boolean).join(', ')}.`;
   if (b.local && b.status !== 'failed') return `It runs on ${b.computer || 'a paired computer'}, which would add it back. Remove it in Palverse Agent on that computer first.`;
   return '';
 }
@@ -613,7 +611,13 @@ function poolPopup() {
         <button class="ok" style="margin-top:8px" data-share-save="${id}"${st.busy || !ws.length ? ' disabled' : ''}>Save sharing</button>`;
     } else if (st.confirm === 'delete') {
       const why = noDelete(instance);  // the button is off then; it can still change while this popup is open
-      content = why ? `<p>${esc(why)}</p>` : `<p>Delete this brain from the workspace? Its saved sign-in is removed too. This cannot be undone.</p><button class="bad" data-delete-instance="${id}"${st.busy ? ' disabled' : ''}>Delete brain</button>`;
+      // in use: name every agent that loses it (with its workspace when elsewhere); deleting detaches them first
+      const used = instance.used_by || [], more = Math.max(0, count - used.length);
+      const list = used.length || more ? `<p>${count} agent${count === 1 ? ' uses' : 's use'} this brain and will be left without one:</p>
+        <ul style="margin:0 0 10px;padding-left:20px;max-height:220px;overflow:auto">${used.map(u => `<li>${esc(u.name)}${u.workspace ? ` <small class="muted">· ${esc(u.workspace)}</small>` : ''}</li>`).join('')}
+        ${more ? `<li class="muted">${more} more agent${more === 1 ? '' : 's'} in other workspaces</li>` : ''}</ul>
+        <small class="muted" style="display:block;margin-bottom:10px">They stop replying until you give them another brain.</small>` : '';
+      content = why ? `<p>${esc(why)}</p>` : `${list}<p>Delete this brain${count ? '' : ' from the workspace'}? Its saved sign-in is removed too. This cannot be undone.</p><button class="bad" data-delete-instance="${id}"${st.busy ? ' disabled' : ''}>${count ? `Detach from ${count} agent${count === 1 ? '' : 's'} and delete` : 'Delete brain'}</button><button type="button" data-pool-close${st.busy ? ' disabled' : ''}>Cancel</button>`;
     } else {
       const offer = assignOffer(instance);
       if (offer) return `<dialog class="pool-dialog box" aria-label="Assign brain">
@@ -1494,9 +1498,11 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
       }
       if (d.reconnectCancel !== undefined) { st.reconnectAuth = ''; st.error = ''; return render(); }
       if (d.deleteInstance) return act(async () => {
-        await api('DELETE', '/_/brain-pool/' + encodeURIComponent(d.deleteInstance));
+        const r = await api('DELETE', '/_/brain-pool/' + encodeURIComponent(d.deleteInstance), {detach: true});  // the popup listed the agents it is taken from
         st.poolPanel = st.confirm = ''; st.meta = await api('GET');
-      }, 'Brain deleted.');
+        if (st.staff && st.wire?.brain?.id === d.deleteInstance) st.wire = await api('GET', P());
+        st.note = r.detached ? `Brain deleted. ${r.detached} agent${r.detached === 1 ? '' : 's'} now ha${r.detached === 1 ? 's' : 've'} no brain.` : 'Brain deleted.';
+      });
       if (d.unlink) { st.confirm = 'chat:' + d.unlink; return render(); }
       if (d.confirmNo !== undefined) { st.confirm = ''; return render(); }
       if (d.removeChannelYes !== undefined) return act(async () => { st.wire = await api('DELETE', P() + '/channel'); st.confirm = ''; st.meta = await api('GET'); }, 'Bot removed and its chats unlinked.');

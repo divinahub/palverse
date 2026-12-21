@@ -69,10 +69,12 @@ final class Agent: ObservableObject {
         }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: py)
-        p.arguments = [script, "run", "--no-open"]
+        p.arguments = ["-B", script, "run", "--no-open"]
         var env = ProcessInfo.processInfo.environment
         env["PALVERSE_AGENT_APP"] = Bundle.main.executablePath ?? ""
         env["PALVERSE_NATIVE"] = "1"
+        // Never write .pyc files into the bundle: a file added after signing breaks the seal and macOS calls the app damaged.
+        env["PYTHONDONTWRITEBYTECODE"] = "1"
         // The core writes overlay messages (where it works) on its stdout after this prefix; other lines are its log.
         let channel = "palverse-overlay-\(UUID().uuidString):"
         env["PALVERSE_OVERLAY_CHANNEL"] = channel

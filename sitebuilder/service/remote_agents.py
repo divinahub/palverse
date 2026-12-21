@@ -56,6 +56,8 @@ def label_of(o):  # what a turn is (Palverse: agent · automation or message), s
 WEBSITE_MAX = max(1, int(os.environ.get('RA_WEBSITE_MAX') or 1))
 # Chrome instances one workspace may hold at a time when Palverse asks on its behalf (?owner=<tenant>: an agent's Chrome skill).
 CHROME_PER_TENANT = max(1, int(os.environ.get('RA_CHROME_PER_TENANT') or 1))
+HOLD_MAX_MIN = 30      # chrome hold: the longest an idle instance is kept open (waiting for a person's OTP or sign-in code)
+HOLD_PING_S = float(os.environ.get('RA_HOLD_PING_S') or 120)  # well under the Grid's 300 s idle timeout
 STARTED = time.time()
 
 
@@ -308,6 +310,34 @@ def env_file(path):
     return out
 
 
+# Native input for a Chrome instance (WebDriver actions: trusted clicks and keys, which also reach closed shadow roots and
+# cross-origin frames that page JavaScript cannot). The same table is in desktop-agent/palverse_agent.py.
+INPUT_KEYS = {'Enter': '\ue007', 'Tab': '\ue004', 'Escape': '\ue00c', 'Backspace': '\ue003', 'Delete': '\ue017', 'Space': ' ',
+              'ArrowUp': '\ue013', 'ArrowDown': '\ue015', 'ArrowLeft': '\ue012', 'ArrowRight': '\ue014',
+              'PageUp': '\ue00e', 'PageDown': '\ue00f', 'Home': '\ue011', 'End': '\ue010'}
+
+
+def input_actions(o):
+    """{'kind': 'click', 'x', 'y'} | {'kind': 'type', 'text'} | {'kind': 'key', 'key'} -> W3C actions, or ValueError."""
+    kind = o.get('kind') if isinstance(o, dict) else None
+    if kind == 'click':
+        x, y = o.get('x'), o.get('y')
+        if not all(isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 4000 for v in (x, y)):
+            raise ValueError('Send x and y as whole numbers (pixels from the top-left of the screenshot).')
+        return [{'type': 'pointer', 'id': 'mouse', 'parameters': {'pointerType': 'mouse'}, 'actions': [
+            {'type': 'pointerMove', 'duration': 0, 'origin': 'viewport', 'x': x, 'y': y},
+            {'type': 'pointerDown', 'button': 0}, {'type': 'pointerUp', 'button': 0}]}]
+    if kind == 'type':
+        text = o.get('text')
+        if not isinstance(text, str) or not text or len(text) > 2000: raise ValueError('Send the text to type (up to 2,000 characters).')
+        return [{'type': 'key', 'id': 'keys', 'actions': [a for c in text for a in ({'type': 'keyDown', 'value': c}, {'type': 'keyUp', 'value': c})]}]
+    if kind == 'key':
+        k = INPUT_KEYS.get(o.get('key'))
+        if not k: raise ValueError('Unknown key. Use one of: ' + ', '.join(INPUT_KEYS) + '.')
+        return [{'type': 'key', 'id': 'keys', 'actions': [{'type': 'keyDown', 'value': k}, {'type': 'keyUp', 'value': k}]}]
+    raise ValueError("Send kind 'click', 'type' or 'key'.")
+
+
 class GridError(Exception):
     def __init__(self, code, msg): super().__init__(msg); self.code = code
 
@@ -539,6 +569,9 @@ class Grid:
 
     def open(self, sid, url): self.call('POST', f'/session/{sid}/url', {'url': url}, timeout=180)
     def screenshot(self, sid): return self.call('GET', f'/session/{sid}/screenshot', timeout=60)
+    def actions(self, sid, actions):
+        self.call('POST', f'/session/{sid}/actions', {'actions': actions}, timeout=60)
+        self.call('DELETE', f'/session/{sid}/actions', timeout=15)
     def js(self, sid, script): return self.call('POST', f'/session/{sid}/execute/sync', {'script': script, 'args': []}, timeout=60)
     def close(self, sid, timeout=60): self.call('DELETE', f'/session/{sid}', timeout=timeout)
 
@@ -683,6 +716,7 @@ class RemoteAgents:
         self.publish_lock = asyncio.Lock()  # one website publish at a time
         self.chrome_lock = asyncio.Lock()  # one Chrome start at a time, so the per-workspace limit holds
         self.browser_logins = {}
+        self.holds = {}  # session -> (deadline, keep-alive task): Chrome kept open while waiting for a person (chrome_hold)
         self.usage_cache, self.usage_lock = {}, asyncio.Lock()
         r = self.router = APIRouter(prefix='/agents')
         r.add_api_route('/status', self.status, methods=['GET'])
@@ -701,6 +735,8 @@ class RemoteAgents:
         r.add_api_route('/chrome/{sid}/screenshot', self.chrome_screenshot, methods=['GET'])
         r.add_api_route('/chrome/{sid}/text', self.chrome_text, methods=['GET'])
         r.add_api_route('/chrome/{sid}/js', self.chrome_js, methods=['POST'])
+        r.add_api_route('/chrome/{sid}/input', self.chrome_input, methods=['POST'])
+        r.add_api_route('/chrome/{sid}/hold', self.chrome_hold, methods=['POST'])
         r.add_api_route('/chrome/{sid}', self.chrome_close, methods=['DELETE'])
         r.add_api_route('/claude', self.claude_list, methods=['GET'])
         r.add_api_route('/claude', self.claude_new, methods=['POST'])
@@ -1216,9 +1252,50 @@ class RemoteAgents:
             return {'result': result, **await self.page(sid)}
         return await self.guarded(run)
 
+    async def chrome_input(self, sid: str, request: Request, owner: str = ''):
+        """A real click at (x, y), typed text or a key; returns the page and a screenshot taken just after."""
+        async def run():
+            self.check_sid(sid, owner); o = await self.body(request)
+            try: actions = input_actions(o)
+            except ValueError as e: raise GridError(400, str(e))
+            await asyncio.to_thread(self.grid.actions, sid, actions)
+            await asyncio.sleep(1)
+            return {**await self.page(sid), 'screenshot': await asyncio.to_thread(self.grid.screenshot, sid)}
+        return await self.guarded(run)
+
+    async def chrome_hold(self, sid: str, request: Request, owner: str = ''):
+        """Keep an instance open while nothing drives it, e.g. while the agent waits for the person to send an OTP: the Grid
+        closes an instance after 300 s without a command, so this asks it for its page every HOLD_PING_S seconds until the
+        deadline (at most HOLD_MAX_MIN minutes; minutes=0 ends the hold). A later hold replaces the earlier one."""
+        async def run():
+            self.check_sid(sid, owner); o = await self.body(request)
+            minutes = o.get('minutes', 15)
+            if isinstance(minutes, bool) or not isinstance(minutes, (int, float)) or not 0 <= minutes <= HOLD_MAX_MIN:
+                raise GridError(400, f'Send minutes from 0 to {HOLD_MAX_MIN}.')
+            page = await self.page(sid)  # also checks that the instance is still open
+            self.end_hold(sid)
+            if not minutes: return {**page, 'held_until': None}
+            deadline = time.time() + minutes * 60
+            self.holds[sid] = (deadline, asyncio.create_task(self.keep_alive(sid, deadline)))
+            return {**page, 'held_until': round(deadline), 'minutes': minutes}
+        return await self.guarded(run)
+
+    def end_hold(self, sid):
+        if h := self.holds.pop(sid, None): h[1].cancel()
+
+    async def keep_alive(self, sid, deadline):
+        try:
+            while (left := deadline - time.time()) > 0:
+                await asyncio.sleep(min(HOLD_PING_S, left))
+                if time.time() >= deadline: break
+                try: await asyncio.to_thread(self.grid.page, sid)
+                except GridError: break  # closed elsewhere: nothing left to hold
+        finally:
+            if (h := self.holds.get(sid)) and h[0] == deadline: del self.holds[sid]
+
     async def chrome_close(self, sid: str, owner: str = ''):
         async def run():
-            self.check_sid(sid, owner)
+            self.check_sid(sid, owner); self.end_hold(sid)
             try: await asyncio.to_thread(self.grid.close, sid)
             except GridError as e:
                 if e.code != 404: raise

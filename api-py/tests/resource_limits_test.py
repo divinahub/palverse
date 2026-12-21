@@ -52,7 +52,7 @@ async def main():
                                        {'id': 'brain_l2', 'tenant_id': 't1', 'local_device': 'dv_gone'},  # its computer was removed
                                        {'id': 'brain_x', 'tenant_id': 't2', 'type': 'codex'}])
     await db.devices.insert_many([{'id': 'dv_1', 'tenant_id': 't1'}, {'id': 'dv_2', 'tenant_id': 't1'}])
-    assert await RL.counts(A, 't1') == {'cloud_brains': 1, 'local_brains': 1, 'computers': 2}
+    assert await RL.counts(A, 't1') == {'cloud_brains': 1, 'local_brains': 1, 'brains': 2, 'computers': 2}  # brains: every kind (a free workspace's limit)
     try: await RL.check(A, 't1', 'cloud_brains'); raise AssertionError('a second Cloud Brain')
     except RL.LimitError as e: assert 'can have 1 Cloud Brain' in str(e)
     await RL.check(A, 't3', 'cloud_brains')  # another workspace is not affected

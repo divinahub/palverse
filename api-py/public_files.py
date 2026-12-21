@@ -130,7 +130,7 @@ async def owner_api(A, sub, method, T, staff):
     if sub == '/files' and method == 'GET':
         used = sum([x.get('size', 0) async for x in coll(A).find({'tenant_id': T}, {'size': 1})])
         return J(200, {'files': [pub(A, f) async for f in coll(A).find({'tenant_id': T, 'staff': staff}).sort([('created', -1), ('_id', -1)]).limit(500)],
-                       'used': used, 'limit': RL.LIMITS['disk'], 'file_max': FILE_MAX})  # the workspace's whole storage (resource_limits.py)
+                       'used': used, 'limit': (await RL.limits(A, T))['disk'], 'file_max': FILE_MAX})  # the workspace's whole storage (resource_limits.py)
     m = re.fullmatch(r'/files/(pf_[0-9a-f]{16})', sub)
     if m and method == 'DELETE':
         f = await coll(A).find_one({'tenant_id': T, 'staff': staff, 'id': m[1]})
