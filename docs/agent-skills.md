@@ -156,7 +156,7 @@ skills is installed **whole, as a pack**:
 - Mongo `tenant_skill_packs`: who installed each pack, its source and setup runs.
 
 The sandbox image (`sitebuilder/agent-image/Dockerfile`) carries Chromium's system libraries (Playwright `install-deps`), Pillow,
-numpy and Noto fonts for such packs; the browser itself comes with each pack's setup. Measured on the agent host (1 vCPU, 3 GB)
+numpy and Noto fonts for such packs; the browser itself comes with each pack's setup. Measured on the agent host (1 vCPU, 3 GB at the time; it now has 2 vCPU, 8 GB)
 with claude-animation-skills: setup 80 s and 1.8 GB in `.cache` (Chromium + headless shell + HyperFrames).
 
 **In the self-hosted bundle** (`RA_SANDBOX_MODE=inplace`: turns run in the agent container as user 10001, no Docker inside) the

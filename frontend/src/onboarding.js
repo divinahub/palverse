@@ -21,7 +21,7 @@ background:linear-gradient(135deg,#3d7bff,#8a5cff);color:#fff;font:700 14px syst
 @keyframes pvobtw{0%,100%{transform:scale(1) rotate(0);filter:drop-shadow(0 0 0 #fff0)}50%{transform:scale(1.25) rotate(15deg);filter:drop-shadow(0 0 6px #fff)}}
 @keyframes pvobglow{0%,100%{box-shadow:0 8px 28px #3d7bff55}50%{box-shadow:0 8px 34px #b38bffaa,0 0 0 6px #8a5cff22}}
 @media (prefers-reduced-motion:reduce){#pvobf,#pvobf .sp{animation:none}}
-body.pv-ob #feedChip,body.pv-ob #chatChip,body.pv-ob #issChip{display:none!important}
+body.pv-ob #feedChip,body.pv-ob #chatChip,body.pv-ob #issChip{display:none!important}body.pvt.pv-ob>#chatChip.pvfab{display:none!important}
 #pvob{position:fixed;inset:0;z-index:96;background:#000a;display:flex;align-items:center;justify-content:center;font:14px/1.45 system-ui;color:#e8ecf6}
 #pvob .w{width:min(640px,calc(100vw - 28px));max-height:calc(100vh - 28px);overflow:auto;background:var(--pv-bg2,#121a2c);border:1px solid #ffffff26;border-radius:16px;box-shadow:0 20px 60px #000b;padding:20px 22px;box-sizing:border-box}
 #pvob .hd{display:flex;align-items:center;gap:10px}#pvob .hd h3{flex:1;margin:0;font-size:18px}#pvob .x{background:none;border:0;color:#cfd8ea;font-size:20px;cursor:pointer}
@@ -243,14 +243,14 @@ function keyPanel(dis) {  // an API key for the chosen brain (Claude Code: Anthr
 function body() {
   const s = (view && G.steps.find(x => x.id === view)) || G.steps.find(x => x.open), dis = busy ? ' disabled' : '';
   if (!s) return `<div class="done-all"><b>🎉</b><h4>You're all set</h4><p class="muted">${esc(G.name)} has a brain, a tool and a first task done. Keep going in Chat, or give ${esc(G.name)} more tools in Agent Settings → Tools.</p></div>
-    <div class="row"><button class="btn" data-close>Close</button></div>`;
+    <div class="row"><button class="btn sec" data-rerun title="Go through the steps again: rename the boss, pick another tool and try another first task">↺ Run again</button><button class="btn" data-close>Close</button></div>`;
   if (s.id === 'character') return `<h4>Meet your AI boss</h4><p class="muted">The Business Owner runs your AI team. Choose a name for your AI boss.</p>
     <label>Name<input data-name maxlength="40" value="${esc(obName ?? G.name ?? 'Alex')}" autocomplete="off"></label>
     <div class="row"><button class="btn" data-character${dis}>Save and continue</button></div>`;
   if (s.id === 'brain') return brainStep(dis);
   if (s.id === 'tools' && AP) return appPicker(dis);
-  if (s.id === 'tools') return `<h4>Pick a tool to start with</h4><p class="muted">${esc(G.name)} will use it for the first task. Not sure? Start with Google Drive: ${esc(G.name)} lists your 5 most recent files.</p>
-    <div class="pick">${G.tools.map(t => `<button type="button" data-tool="${esc(t.id)}" class="${pickTool === t.id ? 'on' : ''}">${toolIcon(t)} ${esc(t.name)}<small>${esc(toolNote(t))}</small></button>`).join('')}</div>
+  if (s.id === 'tools') return `<h4>Your first tool</h4><p class="muted">${esc(G.name)} will use it for the first task: ${G.suggest === 'browser' ? `${esc(G.name)} opens a website, takes a screenshot and tells you what it found.` : `${esc(G.name)} lists your 5 most recent Google Drive files.`}</p>
+    <div class="pick">${G.tools.filter(t => t.id === G.suggest || t.id === G.tool).map(t => `<button type="button" data-tool="${esc(t.id)}" class="${pickTool === t.id ? 'on' : ''}">${toolIcon(t)} ${esc(t.name)}<small>${esc(toolNote(t))}</small></button>`).join('')}</div>
     ${waiting && waiting === pickTool ? `<p class="muted">Finish the sign-in in the new tab. This step goes on by itself once it is connected. <button class="btn sec sm" data-tool-go${dis}>Open the sign-in again</button></p>` : ''}
     <div class="row">${backBtn('tools')}<button class="btn sec" data-connect${dis}>Connect another app</button><button class="btn" data-tool-go${G.tools.some(t => t.id === pickTool) ? dis : ' disabled'}>Continue</button></div>`;
   return `<h4>Get your first task done</h4><p class="muted">A simple task for ${esc(G.name)} with ${esc(G.tool_name)}. Change it if you like, then send it: the answer comes in Chat.</p>
@@ -349,6 +349,7 @@ function bind(root) {
         if (r.link) { if (tab) tab.location = r.link; else window.open(r.link, '_blank', 'noopener'); waitApp(pickTool); return; }
         if (tab) tab.close(); view = null; } catch (e) { if (tab) tab.close(); throw e; } }, t && !t.ready ? `Opening the ${t.name} sign-in…` : undefined); }
     if (d.backTool != null) return act(() => api('POST', '/tool/reset', {}));
+    if (d.rerun != null) return act(async () => { await api('POST', '/rerun', {}); pickTool = null; view = null; obName = null; }, 'Starting again…');
     if (d.openChat != null) { root.remove(); openAgentChat(me0, staffOf()); return; }
     if (d.taskGo != null) {
       const text = root.querySelector('[data-task]').value.trim(); if (!text) { err = 'Write the task first.'; draw(); return; }

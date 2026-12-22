@@ -144,5 +144,13 @@ class ComposioTest(unittest.IsolatedAsyncioTestCase):
             code, body = await OB.set_tool(A, 'acme', 'o@x', 'owner', {'tool': 'googledrive'}); self.assertEqual((code, body['needs']), (409, 'composio'))
         finally: OB.state = old
         self.assertIn('5 files', OB.task_for('googledrive', 'Google Drive')); self.assertEqual(OB.task_for('google_drive', 'Google Drive'), OB.DRIVE_TASK)
+        # every app of the catalog (but the workspace mailbox) has its own first task, ending with the sign-in line
+        for _, group in CP.CATALOG:
+            for name, *_ in group:
+                if name == 'Mailbox (IMAP/SMTP)': continue
+                t = OB.task_for('x-' + name.lower(), name)
+                self.assertTrue(t.endswith(f'If {name} is not connected yet, send me the link to connect it.') and 'Use ' + name not in t, (name, t))
+        self.assertIn('need a reply', OB.task_for('gmail', 'gmail')); self.assertIn('screenshot', OB.task_for('browser', 'Browser'))
+        self.assertIn('one thing worth my attention', OB.task_for('zoho', 'Zoho'))
 
 if __name__ == '__main__': unittest.main()

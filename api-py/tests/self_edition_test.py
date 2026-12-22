@@ -54,12 +54,16 @@ async def main():
     for k, c in (('XB', 'bots_extra'), ('BP', 'bot_profiles'), ('MA', 'model_assignments')): getattr(A, k, None) is not None or setattr(A, k, getattr(db, c))  # set at startup
     code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); g = ob['guide']  # Onboarding: four steps, one open at a time
     assert [x['id'] for x in g['steps']] == ['character', 'brain', 'tools', 'task'] and [x['open'] for x in g['steps']] == [True, False, False, False], g
-    assert [t['id'] for t in g['tools'][:2]] == ['googledrive', 'browser'] and g['suggest'] == 'googledrive', g['tools']  # Google Drive first (Composio)
+    assert [t['id'] for t in g['tools'][:2]] == ['googledrive', 'browser'] and g['suggest'] == 'browser', g['tools']  # self-hosted: the browser is the tool offered (9802d06)
     assert g['tools'][0]['needs'] == 'composio' and not g['tools'][0]['ready'], g['tools'][0]  # no Composio yet: it is connected first
     code, r, _ = await call('POST', '/api/onboarding/tool', {'tool': 'browser'}, cookie=ck); assert code == 409, r  # step 3 waits for the brain
     code, r, _ = await call('POST', '/api/onboarding/character', {'name': 'Mia'}, cookie=ck); assert code == 200, r
     code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); g = ob['guide']
     assert g['name'] == 'Mia' and 'gender' not in g and [x['open'] for x in g['steps']] == [False, True, False, False], g
+    code, r, _ = await call('POST', '/api/onboarding/rerun', {}, cookie=ck); assert code == 200, r  # Run again: back to step 1, the name kept
+    code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); g = ob['guide']
+    assert g['name'] == 'Mia' and [x['open'] for x in g['steps']] == [True, False, False, False] and not g['tool'], g
+    code, r, _ = await call('POST', '/api/onboarding/character', {'name': 'Mia'}, cookie=ck); assert code == 200, r
     assert not g['hidden']; code, r, _ = await call('POST', '/api/onboarding/hide', {'hidden': True}, cookie=ck); assert code == 200, r  # Don't show this next time
     code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); assert ob['guide']['hidden'] is True, ob['guide']
     await db.staff_brains.insert_one({'id': 'bi_test1', 'tenant_id': A.DEF_T, 'type': 'codex', 'name': 'Codex test'})

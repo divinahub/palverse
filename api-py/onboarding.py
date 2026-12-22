@@ -64,25 +64,67 @@ async def state(A, T, email, role):
 
 
 # ---------------------------------------------------------------- the step-by-step guide (☰ menu → Settings → Onboarding)
-# 1 character (the boss's name) -> 2 its first brain -> 3 a tool (Google Drive first, through Composio) -> 4 a first task done in Chat.
+# 1 character (the boss's name) -> 2 its first brain -> 3 a tool (one offered: Google Drive through Composio on palverse.io, the browser self-hosted) -> 4 a first task done in Chat.
 # Each step opens only when the one before is done. An app that is not connected yet: Continue answers its sign-in link (composio.link).
 DRIVE, DRIVE_NAME = 'googledrive', 'Google Drive'  # the first tool offered (Composio's Google Drive app)
 DRIVE_TASK = ('List the 5 files I changed most recently in my Google Drive. For each one give its name, what kind of file it is, '
-              'when it was last changed and its link. If Google Drive is not connected yet, send me the link to connect it.')
-TASKS = {  # a first task for each tool: one simple thing it can show
-    'browser': 'Open https://palverse.io, take a screenshot of the page and send it to me here, then tell me in 5 short bullet points what Palverse can help me with.',
-    'gmail': 'Read my 5 latest emails and give me a one-line summary of each.', 'outlook': 'Read my 5 latest emails and give me a one-line summary of each.',
-    'googlecalendar': 'What is on my calendar in the next 7 days? List it by day.', 'slack': 'List my Slack channels and summarize the latest messages in the busiest one.',
-    'notion': 'List my 5 most recently edited Notion pages with a one-line summary of each.', 'github': 'List my GitHub repositories with the most recent activity.',
-    'googledrive': DRIVE_TASK, 'airtable': 'List my Airtable bases and the tables in each.',
-    'supabase': 'List the tables in my Supabase database and how many rows each has.', 'buffer': 'List my Buffer channels and my next scheduled posts.',
-    'composio-connect': 'Check which apps I have connected in Composio, then use one of them to show me something useful from my account.',
+              'when it was last changed and its link, and point out any that are shared with people outside my company. '
+              'If Google Drive is not connected yet, send me the link to connect it.')
+# A first task for each tool (2026-12-22): read-only (nothing sent, changed or deleted), done in one reply, about the person's own
+# data, and ending in one small useful finding. Apps by their name in composio.CATALOG (an app has several slugs); each app task
+# ends with the sign-in line (connect()).
+FILES = 'List the 5 files I changed most recently in my {app}. For each one give its name, what kind of file it is, when it was last changed and its link.'
+MAIL = 'Read my 10 latest emails in {app} and list the ones that need a reply from me, each with one line on what is being asked.'
+CAMPAIGNS = 'Show my last 3 email campaigns in {app} with their open and click rates, and tell me which one did best.'
+PAGES = 'List my 5 most recently updated {app} pages or notes with a one-line summary of each.'
+CHAT = 'Summarize the latest messages in my most active {app} channel.'
+CALENDAR = 'What is on my {app} in the next 7 days? List it by day and flag any meetings that overlap.'
+PROJECTS = 'List the {app} tasks assigned to me that are due this week or overdue, most urgent first.'
+SOCIAL = 'Show my last 5 {app} posts with their likes and comments, and tell me which one did best.'
+CODE = 'List my {app} repositories with the most recent activity, and any pull or merge requests waiting for my review.'
+CRM = 'List my 5 newest {app} contacts or deals, with their stage.'
+APP_TASKS = {
+    'Gmail': MAIL, 'Outlook': MAIL, 'Brevo': CAMPAIGNS, 'SendGrid': CAMPAIGNS,
+    'Google Drive': DRIVE_TASK, 'Dropbox': FILES, 'OneDrive': FILES, 'Box': FILES,
+    'Google Sheets': 'Find my most recently edited Google Sheets spreadsheet and summarize what it tracks in 3 bullet points.',
+    'Google Docs': 'Find my most recently edited Google Docs document and give me a 5-line summary of it.',
+    'Google Slides': 'Find my most recent Google Slides presentation and list its slide titles.',
+    'Notion': PAGES, 'Confluence': PAGES, 'Evernote': PAGES,
+    'Airtable': 'List my Airtable bases and their tables, then for the biggest table tell me how many records it has and what its columns track.',
+    'Slack': 'Summarize what happened in my 3 busiest Slack channels in the last 24 hours.', 'Discord': CHAT, 'Microsoft Teams': CHAT,
+    'Telegram': CHAT,
+    'Google Calendar': CALENDAR, 'Outlook Calendar': CALENDAR,
+    'Calendly': 'List my upcoming Calendly bookings this week, and my event types with their links.',
+    'Trello': PROJECTS, 'Asana': PROJECTS, 'ClickUp': PROJECTS, 'Linear': PROJECTS, 'Jira': PROJECTS,
+    'Facebook': SOCIAL, 'Instagram': SOCIAL, 'LinkedIn': SOCIAL, 'X': SOCIAL,
+    'YouTube': 'Show my last 5 YouTube videos with their views, and tell me which one is doing best.',
+    'Buffer': 'Show my next 5 scheduled Buffer posts by channel, and tell me which channel has nothing scheduled this week.',
+    'GitHub': CODE, 'GitLab': CODE,
+    'Supabase': 'List the tables in my Supabase database with how many rows each has, and name the 3 that grew the most in the last 7 days (if they have a created-at column).',
+    'Stripe': 'Total my Stripe revenue for the last 7 days and list my 5 latest payments.',
+    'Shopify': 'Show my Shopify orders from the last 7 days: how many, total sales, and the best-selling product.',
+    'HubSpot': CRM, 'Salesforce': CRM,
 }
+TASKS = {  # tools that are not Composio apps, by id
+    'browser': ("Open my company's website (if you don't know it, use https://palverse.io), take a screenshot and send it to me here, "
+                'then give me 3 quick fixes that would make its home page clearer.'),
+    'composio-connect': ('Check which apps I have connected in Composio, then pick the most useful one and show me one useful thing from it '
+                         '(for example the emails that need a reply, or this week\'s calendar).'),
+}
+ID_NAMES = {'googledrive': 'Google Drive', 'google_drive': 'Google Drive', 'gmail': 'Gmail', 'outlook': 'Outlook', 'googlecalendar': 'Google Calendar',
+            'slack': 'Slack', 'notion': 'Notion', 'github': 'GitHub', 'airtable': 'Airtable', 'supabase': 'Supabase', 'buffer': 'Buffer'}  # an id without its name
+
+
+def connect(name): return f' If {name} is not connected yet, send me the link to connect it.'
 
 
 def task_for(tool, name):
-    if name == DRIVE_NAME: return DRIVE_TASK  # Composio's slug for it, whatever it is
-    return TASKS.get(tool) or f'Use {name} to show me something useful from my account: list a few of my latest items and summarize them.'
+    if tool in TASKS: return TASKS[tool]
+    app = name if name in APP_TASKS else ID_NAMES.get(tool)
+    if app == DRIVE_NAME: return DRIVE_TASK  # Composio's slug for it, whatever it is
+    if app: return APP_TASKS[app].format(app=app) + connect(app)
+    return (f'Use {name} to show me my 5 most recent items, with a one-line summary of each, and tell me one thing worth my attention.'
+            + connect(name))
 
 
 async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=True):
@@ -132,10 +174,11 @@ async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=T
     ch = SW.view(A, w).get('channel') if w.get('id') else None  # after the guide: Telegram for the boss (the congratulations popup)
     linked = await SW.C(A).count_documents({'wid': w['id'], 'chat_id': {'$not': {'$regex': '^app:'}}}) if w.get('id') else 0
     telegram = {'bot': ch.get('bot_username'), 'link': ch.get('link') or '', 'linked': bool(linked)} if ch and ch.get('type') == 'telegram_bot' else None
+    # suggest: the one tool offered (self-hosted the browser, palverse.io Google Drive); tools keeps them all for apps connected later
     return {'steps': steps, 'done': all(x['done'] for x in steps), 'boss': boss, 'name': person, 'agent_host': agent_host,
             'celebrated': bool(ob.get('celebrated_at')), 'telegram': telegram, 'hidden': bool(ob.get('hidden')),  # hidden: no popup on each visit (Reset shows it again)
             'brains': brains, 'existing': existing, 'open_models': open_models, 'brain_name': next((b['name'] for b in pool if b['id'] == ref), '') if brain else '',
-            'tools': tools, 'suggest': drive['id'], 'tool': tool, 'tool_name': tname, 'task': task_for(tool, tname) if tool else '', 'task_sent': bool(ob.get('task_at'))}
+            'tools': tools, 'suggest': 'browser' if getattr(A, 'SELF_HOSTED', False) else drive['id'], 'tool': tool, 'tool_name': tname, 'task': task_for(tool, tname) if tool else '', 'task_sent': bool(ob.get('task_at'))}
 
 
 async def set_character(A, T, email, role, o):
@@ -263,6 +306,9 @@ async def api(A, req, p, method, email, T, role):
     if p == '/api/onboarding/tool' and method == 'POST': code, body = await set_tool(A, T, email, role, o); return A.J(code, body)
     if p == '/api/onboarding/tool/reset' and method == 'POST':  # Choose another tool (step 4 goes back to step 3)
         await A.TEN.update_one({'id': T}, {'$unset': {'onboarding.tool': '', 'onboarding.task_at': ''}}); return A.J(200, {'ok': True})
+    if p == '/api/onboarding/rerun' and method == 'POST':  # "Run again" when it is all done: back to step 1 (the brain step stays done while it works)
+        await A.TEN.update_one({'id': T}, {'$unset': {f'onboarding.{k}': '' for k in ('character_at', 'tool', 'task_at', 'celebrated_at')},
+                                           '$set': {'onboarding.rerun_at': A.now_ms()}}); return A.J(200, {'ok': True})
     if p == '/api/onboarding/hide' and method == 'POST':  # "Don't show this next time": the guide no longer opens on each visit
         await A.TEN.update_one({'id': T}, {'$set': {'onboarding.hidden': o.get('hidden') is not False}}); return A.J(200, {'ok': True})
     if p == '/api/onboarding/celebrated' and method == 'POST':  # the congratulations popup was seen

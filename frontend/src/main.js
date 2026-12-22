@@ -981,7 +981,7 @@ function showPersonPop(o) { POPO = o; if (!o) { pop.style.display = 'none'; retu
       ${b.wiring ? `<button data-appause="${esc(b.id)}" data-on="${w.paused ? 1 : 0}">${ic(w.paused ? I.play : I.pause)} ${w.paused ? 'Resume' : 'Pause'}</button>` : ''}
       <button data-swopen="${esc(b.id)}">${ic(I.gear)} Settings</button></div>` : ''}`;
   pop.style.display = 'block'; placePop(); }
-// The popup stays beside its agent (right, else left; above or below on a narrow screen) and inside the window.
+// The popup stays beside its agent (right, else left) and inside the window; on a narrow screen it sits in the middle.
 const popV = new THREE.Vector3();
 function placePop() {
   if (!POPO || !POPO.g || pop.style.display != 'block') return;
@@ -991,6 +991,9 @@ function placePop() {
   popV.project(cam); if (popV.z > 1) return;  // behind the camera
   const x = (popV.x * .5 + .5) * innerWidth, y = (-popV.y * .5 + .5) * innerHeight, w = pop.offsetWidth, h = pop.offsetHeight, gap = px * .6 + 14;
   const top = document.querySelector('.bar').getBoundingClientRect().bottom + (mobile && document.body.classList.contains('following') ? 56 : 8);
+  if (mobile || innerWidth <= 700) {  // a narrow screen: in the middle (beside the agent it covers the Get started and Chat buttons)
+    pop.style.left = Math.round(Math.max(12, (innerWidth - w) / 2)) + 'px';
+    pop.style.top = Math.round(Math.max(top, (innerHeight - h) / 2)) + 'px'; pop.style.bottom = 'auto'; return; }
   let l = x + gap, t = y - h / 2;
   if (l + w > innerWidth - 12) l = x - gap - w;
   if (l < 12) { l = x - w / 2; t = y - px * 1.3 - 24 - h; if (t < top) t = y + px * 1.1 + 12; }
