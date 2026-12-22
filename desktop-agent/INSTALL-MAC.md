@@ -8,7 +8,7 @@ There are two ways to install it. Pick one:
 
 | Way | Best for | You need |
 | --- | --- | --- |
-| [A. The Mac app](#option-a-install-the-mac-app) | Most people | [`Palverse-Agent-mac.dmg`](https://github.com/divinahub/palverse/releases/download/desktop-agent-v0.9.11/Palverse-Agent-mac.dmg) (50 MB) |
+| [A. The Mac app](#option-a-install-the-mac-app) | Most people | [`Palverse-Agent-mac.dmg`](https://github.com/divinahub/palverse/releases/latest/download/Palverse-Agent-mac.dmg) (50 MB) |
 | [B. Terminal](#option-b-install-from-github-in-terminal) | Technical users, and Macs nobody sits at | Python 3.9 or later |
 
 Both need a pairing code. In Palverse, open **Agent Settings** for the agent that should use your Mac, then
@@ -23,8 +23,8 @@ it without warnings.
 
 1. Delete any older copy first: look in Applications, Downloads and Desktop for **Palverse Agent** or **Palverse-Agent-mac**,
    and move them to the Trash.
-2. Download [`Palverse-Agent-mac.dmg`](https://github.com/divinahub/palverse/releases/download/desktop-agent-v0.9.11/Palverse-Agent-mac.dmg) from the
-   [Palverse Agent release](https://github.com/divinahub/palverse/releases/tag/desktop-agent-v0.9.11). Use that original file,
+2. Download [`Palverse-Agent-mac.dmg`](https://github.com/divinahub/palverse/releases/latest/download/Palverse-Agent-mac.dmg) from the
+   [latest Palverse Agent release](https://github.com/divinahub/palverse/releases/latest). Use that original file,
    not one that was zipped again or forwarded through a chat app.
 3. Double-click the DMG. A window opens with **Palverse Agent** and an **Applications** folder.
 4. Drag **Palverse Agent** onto **Applications**. Then eject the DMG.
@@ -111,7 +111,7 @@ it. If the time runs out, ask the agent for a new link.
 | You see | What to do |
 | --- | --- |
 | "Palverse Agent is damaged and can't be opened" | The copy was changed on the way, often by a chat app or by zipping it again. Move it to the Trash and install from the original DMG. |
-| "can't be opened because Apple cannot check it" | You have an old build. Delete every copy and install the DMG from the [release](https://github.com/divinahub/palverse/releases/tag/desktop-agent-v0.9.11). |
+| "can't be opened because Apple cannot check it" | You have an old build. Delete every copy and install the DMG from the [release](https://github.com/divinahub/palverse/releases/latest). |
 | The app opens, then quits straight away | Quit any other Palverse Agent first, including one started in Terminal: only one copy runs at a time. |
 | It stays offline | Run `python3 palverse_agent.py doctor` (Terminal), or open Settings in the app. It says what blocks the connection. |
 | Screenshots are black or clicks do nothing | Switch on Screen Recording and Accessibility (see [Permissions](#permissions-and-everyday-use)), then restart the agent. |

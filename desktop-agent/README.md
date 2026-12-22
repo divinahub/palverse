@@ -42,8 +42,14 @@ Open at login through macOS login items, recent actions, unpair). The Windows ap
 
 `desktop-agent/mac/build_app.sh` builds `dist/Palverse Agent.app` (universal) and a zip. Because the core is the app's child,
 macOS lists **Palverse Agent** in Privacy & Security instead of Terminal or Python. The app carries its own Python 3.14 (python-build-standalone, both CPUs), so users install nothing else; building
-needs Xcode's command line tools. Signed ad hoc for now: for tenants, sign with a Developer ID and notarize. (`mac/launcher.c`
-is the older launcher without a native UI.)
+needs Xcode's command line tools. With a Developer ID Application certificate in the keychain and `NOTARY_PROFILE` set to a saved
+`notarytool` profile, the build signs, notarizes and staples the app and also makes a notarized `Palverse-Agent-mac.dmg`; without
+them it is signed for this Mac only. (`mac/launcher.c` is the older launcher without a native UI.)
+
+**Releasing the Mac app:** publish the DMG as a GitHub release named `desktop-agent-v<VERSION>`, with the asset named exactly
+`Palverse-Agent-mac.dmg`: `gh release create desktop-agent-v0.9.12 desktop-agent/dist/Palverse-Agent-mac.dmg --title "Palverse Agent 0.9.12 for Mac"`.
+[INSTALL-MAC.md](INSTALL-MAC.md) links to `releases/latest/download/Palverse-Agent-mac.dmg`, so the Mac release must stay the
+repository's latest: publish any other release with `--latest=false`.
 
 From the repository root, run `./desktop-agent/mac/rebuild_and_test.sh` to run the local tests, rebuild the app,
 and verify the app and ZIP. Add `--install` to back up the current copy in `/Applications`, install the verified build,
