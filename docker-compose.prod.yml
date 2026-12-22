@@ -1,4 +1,7 @@
 # Palverse on a server: install.sh writes .env and starts this. By hand: docker compose -f docker-compose.prod.yml up -d --build
+# The API and agent images are published per commit to ghcr.io (.github/workflows/images.yml); install.sh pulls the ones made from
+# this checkout's commit (PV_IMAGE_TAG in .env) from its GitHub owner's registry (PV_IMAGES=ghcr.io/<owner>) and builds them here
+# only when they cannot be pulled, the code was changed, or --build.
 # The bundle: MongoDB (password from .env, not reachable from outside), the web app (the site build), the API, the agent (Claude Code and
 # Codex brains, the agents' workspaces and skills), and Caddy for HTTPS when PV_DOMAIN is set (COMPOSE_PROFILES=https).
 # Data lives in Docker volumes; secrets in ./data/secrets and .env (never in git).
@@ -25,7 +28,7 @@ services:
 
   api:
     build: ./api-py
-    image: palverse-api
+    image: ${PV_IMAGES:-palverse}/palverse-api:${PV_IMAGE_TAG:-local}
     restart: unless-stopped
     environment:
       MONGO_URL: mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@mongo:27017/palverse?authSource=admin
@@ -59,7 +62,7 @@ services:
 
   agent:  # sitebuilder/agent-host: the agent host, reached only by the API (no port outside); each turn runs here as user 10001
     build: {context: ., dockerfile: sitebuilder/agent-host/Dockerfile}
-    image: palverse-agent-host
+    image: ${PV_IMAGES:-palverse}/palverse-agent-host:${PV_IMAGE_TAG:-local}
     restart: unless-stopped
     environment:
       SB_MONGO_URL: mongodb://${MONGO_ROOT_USER}:${MONGO_ROOT_PASSWORD}@mongo:27017/palverse?authSource=admin

@@ -9,6 +9,10 @@ For local development use `docker compose up` (see the README); this page is abo
 at http://localhost:8080. On a server: `--domain team.example.com` (HTTPS), or `--ip` for a quick look over plain http on its IP.
 `--port N` picks another port, `--name N` a second install on the same machine, `--update` a new version (data kept).
 If it stops, it says why: Docker not running (it tries to start it), the port in use, or an old database from an earlier install.
+It downloads the API and agent images made for its exact version from the GitHub Container registry of the repository it was
+cloned from (`ghcr.io/<owner>/palverse-api` and `palverse-agent-host`, for Intel/AMD and ARM, published for every commit by
+`.github/workflows/images.yml`). It builds them on your
+machine instead when they are not published yet, when you changed the code, or with `--build`.
 
 `install.sh` does everything below for you (see the README): Docker, settings in `.env`, secrets in `data/secrets/`, MongoDB with a
 generated password, the web app (site build), the API, the agent and Caddy for HTTPS (`docker-compose.prod.yml`). Then:
@@ -83,7 +87,9 @@ PV_SETUP_TOKEN=$(rand 24)
 EOF
 mkdir -p data/secrets
 rand 48 > data/secrets/password.txt; rand 40 > data/secrets/ingest-token.txt; head -c 32 /dev/urandom | base64 > data/secrets/bot-key-enc.key
-docker compose -p palverse -f docker-compose.prod.yml up -d --build
+echo "PV_IMAGES=ghcr.io/<owner>" >> .env; echo "PV_IMAGE_TAG=$(git rev-parse HEAD)" >> .env   # the published images of this version
+docker compose -p palverse -f docker-compose.prod.yml pull api agent && docker compose -p palverse -f docker-compose.prod.yml up -d
+# or build them here instead:  docker compose -p palverse -f docker-compose.prod.yml up -d --build
 ```
 Then open http://localhost:8080/setup with the `PV_SETUP_TOKEN` from `.env`. Do not change `MONGO_ROOT_PASSWORD` later: the database
 keeps the first one. For HTTPS: `PV_ORIGINS=https://your.domain`, `PV_DOMAIN=your.domain`, `COMPOSE_PROFILES=https`.

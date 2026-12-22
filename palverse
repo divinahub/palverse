@@ -151,6 +151,9 @@ do_uninstall() {
   do_disable >/dev/null 2>&1 || true
   start_docker
   dc --profile https down -v --rmi local --remove-orphans
+  # its API and agent images (downloaded or built: --rmi local keeps images named by a registry); one another install still uses stays
+  $DOCKER image rm $($DOCKER image ls -q --filter "reference=*/palverse-api:${PV_IMAGE_TAG:-local}" --filter "reference=*/*/palverse-api:${PV_IMAGE_TAG:-local}") \
+    $($DOCKER image ls -q --filter "reference=*/palverse-agent-host:${PV_IMAGE_TAG:-local}" --filter "reference=*/*/palverse-agent-host:${PV_IMAGE_TAG:-local}") >/dev/null 2>&1 || true
   for link in "/usr/local/bin/$NAME" "$HOME/.local/bin/$NAME"; do
     if [ -L "$link" ] && [ "$(readlink "$link")" = "$DIR/palverse" ]; then rm -f "$link" 2>/dev/null || $SUDO rm -f "$link" || true; fi
   done

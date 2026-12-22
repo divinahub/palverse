@@ -13,13 +13,14 @@
 #   --ip           a server without a domain: plain http on its IP address (for a quick look; use a domain for real use)
 #   --port N       another port (default 8080) · --name N  a second, separate install on the same machine (default palverse)
 #   --dir PATH     where to download (default ~/palverse) · --update  get the new version, keep the data
+#   --build        build the API and agent images here instead of downloading them (done anyway when you changed the code)
 set -euo pipefail
 
 REPO_URL=${PV_REPO:-https://github.com/divinahub/palverse.git}
-DIR=${PV_DIR:-$HOME/palverse}; DOMAIN=""; PORT=8080; UPDATE=0; YES=0; USE_IP=0; NAME=""
+DIR=${PV_DIR:-$HOME/palverse}; DOMAIN=""; PORT=8080; UPDATE=0; YES=0; USE_IP=0; NAME=""; BUILD=${PV_BUILD:-0}
 while [ $# -gt 0 ]; do case "$1" in
   --domain) DOMAIN=${2:-}; shift 2 ;; --port) PORT=${2:-8080}; shift 2 ;; --dir) DIR=${2:-}; shift 2 ;; --ip) USE_IP=1; shift ;;
-  --name) NAME=${2:-}; shift 2 ;; --update) UPDATE=1; shift ;; --yes|-y) YES=1; shift ;; -h|--help) sed -n 2,18p "$0" 2>/dev/null || true; exit 0 ;;
+  --name) NAME=${2:-}; shift 2 ;; --update) UPDATE=1; shift ;; --build) BUILD=1; shift ;; --yes|-y) YES=1; shift ;; -h|--help) sed -n 2,18p "$0" 2>/dev/null || true; exit 0 ;;
   *) echo "Unknown option: $1 (try --help)" >&2; exit 2 ;; esac; done
 
 say() { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
@@ -137,14 +138,28 @@ mkdir -p data/secrets && chmod 700 data/secrets
 [ -s data/secrets/ingest-token.txt ] || rand 40 > data/secrets/ingest-token.txt
 [ -s data/secrets/bot-key-enc.key ] || head -c 32 /dev/urandom | base64 > data/secrets/bot-key-enc.key
 chmod 600 data/secrets/*
+# The images for this code: published per commit at ghcr.io (.github/workflows/images.yml). The tag is kept in .env, so that
+# `palverse start` uses the same images. A checkout that is not a git clone, or has local changes, builds its own (tag local).
+TAG=$(git rev-parse HEAD 2>/dev/null || echo local)
+# the registry of the GitHub repository this was cloned from (a fork publishes its own): ghcr.io/<owner>; none: build here
+OWNER=$(git remote get-url origin 2>/dev/null | sed -nE 's#^(https://|git@)github\.com[:/]([^/]+)/[^/]+$#\2#p' | tr '[:upper:]' '[:lower:]' || true)
+IMAGES=${PV_IMAGES:-${OWNER:+ghcr.io/$OWNER}}; [ -n "$IMAGES" ] || { IMAGES=palverse; TAG=local; }
+if [ "$TAG" != local ] && [ -n "$(git status --porcelain -- api-py sitebuilder skills 2>/dev/null)" ]; then TAG=local; BUILD=1; say "The code here was changed: building the images on this machine."; fi
+for kv in "PV_IMAGES=$IMAGES" "PV_IMAGE_TAG=$TAG"; do
+  if grep -q "^${kv%%=*}=" .env; then sed -i.bak "s#^${kv%%=*}=.*#$kv#" .env && rm -f .env.bak; else printf '%s\n' "$kv" >> .env; fi
+done
 set -a; . ./.env; set +a
 
 # 4. Start
 if [ -z "$(dc ps -q api 2>/dev/null)" ] && (curl -s -m 2 -o /dev/null "http://127.0.0.1:${PV_HTTP_PORT}/" 2>/dev/null || nc -z 127.0.0.1 "${PV_HTTP_PORT}" 2>/dev/null); then
   die "Port ${PV_HTTP_PORT} is already used by another program. Stop it, or use another port: ./install.sh --port 8081 (a new install), or change PV_HTTP_PORT in .env."
 fi
-say "Starting Palverse (the first start builds everything: a few minutes)..."
-dc up -d --build
+if [ "$BUILD" != 1 ] && [ "$TAG" != local ] && { say "Downloading the Palverse images..."; dc pull -q api agent 2>/dev/null; }; then
+  say "Starting Palverse..."; dc up -d
+else
+  [ "$BUILD" = 1 ] || say "No published images for this version yet: building them here instead."
+  say "Starting Palverse (building the images on this machine: a few minutes)..."; dc up -d --build
+fi
 [ $UPDATE = 1 ] && dc restart api >/dev/null  # its pages (api/*.html) are read at start: an update brings new ones
 say "Waiting for Palverse to answer..."
 for i in $(seq 1 90); do
