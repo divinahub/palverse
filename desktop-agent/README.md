@@ -4,7 +4,8 @@ Lets a workspace's Palverse AI agents use the person's own computer, with their 
 files in chosen folders, take a screenshot. A separate program (no Palverse code inside), meant to be given to tenants to install.
 Native apps are available for macOS and Windows. The shared core also runs from a terminal. Protocol: [PROTOCOL.md](PROTOCOL.md).
 
-See the [installation SOP](INSTALL-SOP.md) for pairing and verification on Windows, macOS, and Linux.
+**Mac users:** follow [Install Palverse Agent on your Mac](INSTALL-MAC.md), step by step (the app, or Terminal with start at login,
+and how agents ask for passwords). See the [installation SOP](INSTALL-SOP.md) for pairing and verification on Windows, macOS, and Linux.
 
 ## Use
 
