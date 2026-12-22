@@ -26,6 +26,7 @@ def tokens(A): return A.db.auth_tokens
 
 async def ensure_indexes(A):
     await users(A).create_index('email', unique=True)
+    await users(A).create_index('chat_sessions', sparse=True)
     await tokens(A).create_index('hash', unique=True)
     await tokens(A).create_index('expire_at', expireAfterSeconds=0)
 
@@ -55,7 +56,7 @@ def pw_problem(pw):
 
 
 async def set_password(A, email, pw):
-    await users(A).update_one({'email': email}, {'$set': {'pw': hash_pw(pw), 'updated': now_ms()}, '$setOnInsert': {'created': now_ms()}}, upsert=True)
+    await users(A).update_one({'email': email}, {'$set': {'pw': hash_pw(pw), 'updated': now_ms(), 'chat_sessions': []}, '$setOnInsert': {'created': now_ms()}}, upsert=True)
 
 
 def limited(kind, key, n, window_ms):
@@ -114,7 +115,25 @@ async def sign_in(A, o, ip):
     if not u or not check_pw(pw, u.get('pw') or ''):
         failed('ip', ip); failed('email', em)
         return 401, {'error': 'That email and password do not match.'}, None
-    return 200, {'ok': True, 'email': em}, em
+    body = {'ok': True, 'email': em}
+    if o.get('desktop') == 'chat':
+        token = 'pvchat_' + secrets.token_urlsafe(32)
+        # Match the verified password to avoid racing a password reset.
+        result = await users(A).update_one({'email': em, 'pw': u['pw']},
+                                            {'$addToSet': {'chat_sessions': hashlib.sha256(token.encode()).hexdigest()}})
+        if not result.matched_count: return 401, {'error': 'Sign in again.'}, None
+        body['chat_token'] = token
+    return 200, body, em
+
+
+async def chat_session(A, authorization, revoke=False):
+    if not re.fullmatch(r'Bearer pvchat_[A-Za-z0-9_-]{43}', authorization): return None
+    digest = hashlib.sha256(authorization[7:].encode()).hexdigest()
+    if revoke:
+        await users(A).update_one({'chat_sessions': digest}, {'$pull': {'chat_sessions': digest}})
+        return None
+    user = await users(A).find_one({'chat_sessions': digest}, {'email': 1})
+    return user['email'] if user else None
 
 
 async def invite_link(A, email, by):

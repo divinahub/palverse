@@ -54,7 +54,8 @@ async def main():
     for k, c in (('XB', 'bots_extra'), ('BP', 'bot_profiles'), ('MA', 'model_assignments')): getattr(A, k, None) is not None or setattr(A, k, getattr(db, c))  # set at startup
     code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); g = ob['guide']  # Onboarding: four steps, one open at a time
     assert [x['id'] for x in g['steps']] == ['character', 'brain', 'tools', 'task'] and [x['open'] for x in g['steps']] == [True, False, False, False], g
-    assert g['tools'][0]['id'] == 'browser'
+    assert [t['id'] for t in g['tools'][:2]] == ['googledrive', 'browser'] and g['suggest'] == 'googledrive', g['tools']  # Google Drive first (Composio)
+    assert g['tools'][0]['needs'] == 'composio' and not g['tools'][0]['ready'], g['tools'][0]  # no Composio yet: it is connected first
     code, r, _ = await call('POST', '/api/onboarding/tool', {'tool': 'browser'}, cookie=ck); assert code == 409, r  # step 3 waits for the brain
     code, r, _ = await call('POST', '/api/onboarding/character', {'name': 'Mia'}, cookie=ck); assert code == 200, r
     code, ob, _ = await call('GET', '/api/onboarding', cookie=ck); g = ob['guide']
@@ -73,7 +74,7 @@ async def main():
     assert SW0.SELF_OFF_SKILLS >= {'website', 'insights', 'transcriber', 'video-maker'}
     for path in ('/api/members', '/api/billing', '/api/billing/usage', '/api/billing/public', '/api/billing/webhook', '/api/departments', '/api/ra', '/api/ra/usage/server',
                  '/api/admin/tenants', '/api/admin/backups', '/api/admin/settings', '/api/admin/signups', '/api/early-access',
-                 '/api/sb', '/api/ins', '/api/ins/quota', '/api/vm', '/api/transcripts', '/api/drive', '/api/mail/oauth/callback'):  # and palverse.io's apps and sign-ins
+                 '/api/sb', '/api/ins', '/api/ins/quota', '/api/vm', '/api/transcripts', '/api/mail/oauth/callback'):  # and palverse.io's apps and sign-ins
         assert (await call('GET', path, cookie=ck))[0] == 404, path
     assert (await call('GET', '/api/issues', cookie=ck))[0] == 200  # the workspace's own features stay
     # never palverse.io: bots send events here; Telegram needs this install's own https address; skills call this API

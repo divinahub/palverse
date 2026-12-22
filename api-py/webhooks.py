@@ -40,8 +40,6 @@ async def ensure_indexes(A):
     await events(A).create_index([('hook', 1), ('ts', -1)])
     await events(A).create_index([('status', 1), ('ts', 1)])
     await events(A).create_index('expire_at', expireAfterSeconds=0)
-    await A.db.sheet_snapshots.create_index('hook', unique=True)
-    await hooks(A).create_index('watch.next_at', sparse=True)
 
 
 def clean_name(v):
@@ -56,9 +54,6 @@ def pub(A, h, with_url=False):
     out = {'id': h['id'], 'name': h['name'], 'agent': h['staff'], 'url_hint': '…' + h.get('hint', ''), 'enabled': h.get('enabled', True),
            'notify_agent': na, 'notify_agent_name': agent_name(A, na) if na else None, 'automation': h.get('automation'),
            'events': h.get('events', 0), 'last_at': h.get('last_at'), 'created': h.get('created')}
-    if h.get('watch'):
-        import sheet_watch as SWT
-        out['watch'] = SWT.pub(h['watch'])
     if with_url and h.get('url_enc'): out['url'] = A.dec_key(h['url_enc'])
     return out
 
@@ -120,7 +115,6 @@ async def remove(A, h):
     if h.get('automation'):
         await AUT.coll(A).delete_one({'id': h['automation']}); await AUT.runs(A).delete_many({'auto': h['automation']})
     await hooks(A).delete_one({'id': h['id']}); await events(A).delete_many({'hook': h['id']})
-    await A.db.sheet_snapshots.delete_many({'hook': h['id']})
 
 
 async def recent(A, h, limit=30):
@@ -151,7 +145,7 @@ async def receive(A, req, p, method):
 
 
 async def record(A, h, raw, method, hdr=None, query=None):
-    """Log one event on a webhook (a call to its URL, or a change a sheet watch found), then notify and/or queue its handler."""
+    """Log one event on a webhook (a call to its URL), then notify and/or queue its handler."""
     hdr, query, n = hdr or {}, query or {}, now_ms()
     text = raw[:BODY_KEEP].decode('utf-8', 'replace')
     import automations as AUT
@@ -172,16 +166,6 @@ async def record(A, h, raw, method, hdr=None, query=None):
 
 
 def summary(ev):
-    if ev.get('method') == 'SHEET':  # a sheet watch: say what changed in words
-        try:
-            d = json.loads(ev.get('body') or '{}')
-            who = (d.get('changed_by') or {}).get('name') or (d.get('changed_by') or {}).get('email') or 'someone'
-            cells = '; '.join(f'{c["cell"]}: {c["old"] or "(empty)"} → {c["new"] or "(empty)"}' for c in (d.get('changes') or [])[:5])
-            more = d.get('changed_count', 0) - min(5, len(d.get('changes') or []))
-            rows = d.get('rows_after', 0) - d.get('rows_before', 0)
-            return (f'📊 {d.get("spreadsheet")} · {d.get("tab")} · {d.get("changed_count")} cell{"s" if d.get("changed_count") != 1 else ""} changed by {who}',
-                    cells + (f' … and {more} more' if more > 0 else '') + (f' ({rows:+d} rows)' if rows else ''))
-        except (ValueError, KeyError, TypeError): pass
     body = re.sub(r'\s+', ' ', ev.get('body') or '').strip()
     size = ev.get('size', 0)
     head = f'{ev["method"]} · {size / 1024:.1f} KB' if size >= 1024 else f'{ev["method"]} · {size} B'
@@ -316,20 +300,13 @@ async def set_handler(A, h, agent, prompt, by):
 # ---------------------------------------------------------------- Agent Settings (owner/admin): /api/wiring/<staff>/webhooks[...]
 async def owner_api(A, sub, method, body, T, staff, email):
     """/webhooks (GET list, POST new) · /webhooks/<id> (GET with URL and events, PUT, DELETE) · /webhooks/<id>/events/<ev> (GET) ·
-    /webhooks/<id>/handler (PUT {agent, prompt}: the agent that acts on each event and what it does; DELETE: no handler) ·
-    /webhooks/<id>/watch (PUT {sheet, range, every_min}: watch a Google Sheet; DELETE: stop) · /webhooks/sheets (POST {q}: find sheets)."""
+    /webhooks/<id>/handler (PUT {agent, prompt}: the agent that acts on each event and what it does; DELETE: no handler)."""
     J = A.J
-    import sheet_watch as SWT
-    if sub in ('/webhooks/sheets', '/watches/sheets') and method == 'POST':
-        try: return J(200, {'sheets': await SWT.find_sheets(A, T, str(body.get('q') or '')[:100])})
-        except SWT.WatchError as e: return J(e.code, {'error': str(e)})
-    if sub == '/watches' or sub.startswith('/watches/'):  # Google Sheet watches (Tools → Google Drive → Watch): a webhook record without a URL
-        return await watches_api(A, sub, method, body, T, staff, email)
-    m = re.fullmatch(r'/webhooks(?:/(wh_[0-9a-f]{12})(?:/events/(we_[0-9a-f]{12})|(/handler)|(/watch))?)?', sub)
+    m = re.fullmatch(r'/webhooks(?:/(wh_[0-9a-f]{12})(?:/events/(we_[0-9a-f]{12})|(/handler))?)?', sub)
     if not m: return J(404, {'error': 'Unknown webhooks request.'})
     try:
         if not m[1]:
-            if method == 'GET':  # sheet watches have their own list (/watches)
+            if method == 'GET':  # not the old Google Sheet watches (source 'sheet', removed): they have no URL
                 out = [pub(A, h) | {'handler': await handler_of(A, h)} async for h in hooks(A).find({'tenant_id': T, 'staff': staff, 'source': {'$ne': 'sheet'}}).sort('created', 1)]
                 agents = [{'id': b['id'], 'name': agent_name(A, b['id'])} for b in A.BOTS if A.BOT_T.get(b['id']) == T]
                 return J(200, {'webhooks': out, 'agents': agents})
@@ -341,12 +318,6 @@ async def owner_api(A, sub, method, body, T, staff, email):
         if m[2] and method == 'GET':
             e = await events(A).find_one({'hook': h['id'], 'id': m[2]}, {'_id': 0})
             return J(200, {'event': ev_pub(e, True)}) if e else J(404, {'error': 'That event is gone (events are kept 30 days).'})
-        if m[4]:
-            if method == 'PUT': await SWT.set_watch(A, h, body, email)
-            elif method == 'DELETE': await SWT.stop_watch(A, h)
-            else: return J(405, {'error': 'Not allowed.'})
-            h = await hooks(A).find_one({'id': h['id']})
-            return J(200, {'webhook': pub(A, h, True) | {'handler': await handler_of(A, h)}})
         if m[3]:
             if method == 'PUT': await set_handler(A, h, body.get('agent'), body.get('prompt'), email)
             elif method == 'DELETE': await set_handler(A, h, None, None, email)
@@ -357,61 +328,10 @@ async def owner_api(A, sub, method, body, T, staff, email):
         if method == 'PUT': return J(200, {'webhook': await change(A, h, body)})
         if method == 'DELETE': await remove(A, h); return J(200, {'deleted': h['id']})
         return J(405, {'error': 'Not allowed.'})
-    except (HookError, SWT.WatchError) as e: return J(e.code, {'error': str(e)})
+    except HookError as e: return J(e.code, {'error': str(e)})
     except Exception as e:
         if type(e).__name__ == 'AutoError': return J(400, {'error': str(e)})
         raise
-
-
-async def watches_api(A, sub, method, body, T, staff, email):
-    """/watches (GET list, POST {sheet, range, every_min, prompt}) · /watches/<id> (GET with events, PUT {prompt}, DELETE).
-    A watch belongs to the agent whose Tools it was set up from, and that agent handles every change: with a prompt it acts on
-    each change as told (a handler, reporting in its chat); without one it posts a short note in its chat. Kept like a webhook
-    (source 'sheet')."""
-    import sheet_watch as SWT
-    J = A.J
-    m = re.fullmatch(r'/watches(?:/(wh_[0-9a-f]{12}))?', sub)
-    if not m: return J(404, {'error': 'Unknown watches request.'})
-    try:
-        if not m[1] and method == 'GET':
-            return J(200, {'watches': [pub(A, h) | {'handler': await handler_of(A, h)} async for h in hooks(A).find({'tenant_id': T, 'staff': staff, 'source': 'sheet'}).sort('created', 1)],
-                           'agents': [{'id': b['id'], 'name': agent_name(A, b['id'])} for b in A.BOTS if A.BOT_T.get(b['id']) == T]})
-        if not m[1] and method == 'POST':
-            h = await create(A, T, staff, 'Google Sheet', email, None)
-            await hooks(A).update_one({'id': h['id']}, {'$set': {'source': 'sheet', 'url_enc': None}})
-            hd = await hooks(A).find_one({'id': h['id']})
-            try:
-                w = await SWT.set_watch(A, hd, body, email)
-                await hooks(A).update_one({'id': h['id']}, {'$set': {'name': f'{w["name"]} · {w["range"]}'[:NAME_MAX]}})
-                await watch_handling(A, await hooks(A).find_one({'id': h['id']}), body.get('prompt'), email)
-            except Exception:
-                await remove(A, await hooks(A).find_one({'id': h['id']})); raise
-            h = await hooks(A).find_one({'id': h['id']})
-            return J(201, {'watch': pub(A, h) | {'handler': await handler_of(A, h)}})
-        h = await hooks(A).find_one({'tenant_id': T, 'staff': staff, 'id': m[1], 'source': 'sheet'}) if m[1] else None
-        if not h: return J(404, {'error': 'That watch no longer exists.'})
-        if method == 'GET': return J(200, {'watch': pub(A, h) | {'handler': await handler_of(A, h)}, 'events': await recent(A, h, 50)})
-        if method == 'PUT':
-            await watch_handling(A, h, body.get('prompt'), email)
-            h = await hooks(A).find_one({'id': h['id']})
-            return J(200, {'watch': pub(A, h) | {'handler': await handler_of(A, h)}})
-        if method == 'DELETE': await remove(A, h); return J(200, {'deleted': h['id']})
-        return J(405, {'error': 'Not allowed.'})
-    except (HookError, SWT.WatchError) as e: return J(e.code, {'error': str(e)})
-    except Exception as e:
-        if type(e).__name__ == 'AutoError': return J(400, {'error': str(e)})
-        raise
-
-
-async def watch_handling(A, h, prompt, by):
-    """How the watch's own agent handles each change: a prompt -> it acts on each change (handler); none -> a short note in its chat."""
-    prompt = str(prompt or '').strip()
-    if prompt:
-        await set_handler(A, h, h['staff'], prompt, by)
-        await hooks(A).update_one({'id': h['id']}, {'$set': {'notify_staff': None}})
-    else:
-        await set_handler(A, h, None, None, by)
-        await hooks(A).update_one({'id': h['id']}, {'$set': {'notify_staff': h['staff']}})
 
 
 # ---------------------------------------------------------------- the agent (skill automations, scope automation): /api/agent/webhooks[...]
@@ -423,8 +343,8 @@ async def agent_api(A, req, p, method, tok):
     m = re.fullmatch(r'/api/agent/webhooks(?:/(wh_[0-9a-f]{12})(/events(?:/(we_[0-9a-f]{12}))?)?)?', p)
     if not m: return J(404, {'error': 'unknown webhooks endpoint'})
     try:
-        if method == 'GET' and not m[1]: return J(200, {'webhooks': [pub(A, h) | {'mine': h['staff'] == staff} async for h in hooks(A).find({'tenant_id': T}).sort('created', 1)]})
-        h = await hooks(A).find_one({'tenant_id': T, 'id': m[1]}) if m[1] else None
+        if method == 'GET' and not m[1]: return J(200, {'webhooks': [pub(A, h) | {'mine': h['staff'] == staff} async for h in hooks(A).find({'tenant_id': T, 'source': {'$ne': 'sheet'}}).sort('created', 1)]})
+        h = await hooks(A).find_one({'tenant_id': T, 'id': m[1], 'source': {'$ne': 'sheet'}}) if m[1] else None
         if m[1] and not h: return J(404, {'error': 'no webhook with that id (list them first)'})
         if method == 'GET' and m[3]:
             e = await events(A).find_one({'hook': h['id'], 'id': m[3]}, {'_id': 0})

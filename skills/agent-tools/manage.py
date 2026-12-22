@@ -9,7 +9,8 @@ secure link for the person instead.
   manage.py tools [--add ID ...] [--remove ID ...]
   manage.py mcp-add --name N --url URL --auth none|token|oauth [--no-attach]
   manage.py mcp-attach ID | mcp-detach ID | mcp-token ID | mcp-signin ID | mcp-test ID | mcp-delete ID
-  manage.py connect airtable|supabase|buffer|speech|email|llm|drive
+  manage.py connect airtable|supabase|buffer|speech|email|llm
+  manage.py connect-app SLUG       a Composio app (gmail, googledrive, slack, notion…): its sign-in link; the app is ticked for you
   manage.py secret "LABEL"          a secure link for a password or code you must type (then type --secret sec_…)
   manage.py link sec_ID
   manage.py publish PATH [--name NAME]      a file of the workspace -> a public link (https://palverse.io/f/…), up to 100 MB
@@ -68,6 +69,7 @@ def main():
     m.add_argument('--auth', choices=('none', 'token', 'oauth'), required=True); m.add_argument('--no-attach', action='store_true')
     for c in ('mcp-attach', 'mcp-detach', 'mcp-token', 'mcp-signin', 'mcp-test', 'mcp-delete', 'link'): sub.add_parser(c).add_argument('id')
     sub.add_parser('connect').add_argument('tool')
+    sub.add_parser('connect-app').add_argument('slug')  # a Composio app the person wants you to use
     sub.add_parser('secret').add_argument('label')  # a password or code to type for this task: a secure link, then its sec_ id
     p = sub.add_parser('publish'); p.add_argument('path'); p.add_argument('--name')  # a file of the workspace -> a public link
     sub.add_parser('files'); sub.add_parser('unpublish').add_argument('id')
@@ -114,6 +116,7 @@ def main():
     elif a.cmd == 'link': out(api('GET', f'/links/{a.id}'))
     elif a.cmd == 'secret': out(api('POST', '/secret', {'label': a.label}))
     elif a.cmd == 'connect': out(api('POST', f'/connect/{a.tool}', {}))
+    elif a.cmd == 'connect-app': out(api('POST', f'/connect/app/{urllib.parse.quote(a.slug.strip().lower())}', {}))
     else: out(api('POST', f'/mcp/{a.id}/{a.cmd[4:]}', {}))
 
 

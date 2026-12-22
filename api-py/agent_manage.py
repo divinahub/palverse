@@ -294,6 +294,29 @@ async def wiring(A, T, staff, sub, method, body, who):
     return j
 
 
+async def connect_app(A, T, staff, br, toolkit, who):
+    """A Composio app the person wants this agent to use: a hosted sign-in link (the workspace's Composio API key), and the app
+    added to this agent's Composio apps so it can use it from the next message once the sign-in is done."""
+    import composio as CP
+    if not await CP.row(A, T):
+        signed = CP.connect_pub(await CP.connect_server(A, T))
+        raise ManageError(409, 'Composio apps are connected through Composio\'s own sign-in here: ask the person to connect the app at https://app.composio.dev'
+                          if signed and signed['signed_in'] else
+                          'Composio is not connected: the workspace owner adds a Composio API key in the ☰ menu → Connectors → Composio first.')
+    try: url = await CP.link(A, T, toolkit)
+    except CP.ComposioError as e: raise ManageError(e.code, str(e)) from None
+    apps = br.get('apps') if isinstance(br.get('apps'), list) else None  # None: every app of the workspace already
+    ticked = apps is None and 'composio' in (br.get('tools') or [])
+    if not ticked:
+        try:
+            await wiring(A, T, staff, '/tools', 'PUT', {'tools': [t for t in br.get('tools') or [] if t not in AUTO_IDS], 'apps': sorted(set(apps or []) | {toolkit})}, who)
+            ticked = True
+        except ManageError as e: print('connect app: tick', T, staff, toolkit, e, flush=True)
+    return {'sign_in_url': url, 'app': toolkit, 'ticked': ticked,
+            'note': 'Send the person this sign-in link (no key in it). Once they finish it, the app works for you from the next message.'
+                    + ('' if ticked else ' It is not ticked in your Tools yet: the owner ticks it in Agent Settings → Tools.')}
+
+
 def admin_only(tok, what):
     """-> who asked (their Palverse email when known). Only an owner or admin who linked the chat may change things."""
     chat = tok.get('chat') or {}
@@ -322,7 +345,7 @@ async def overview(A, T, staff):
     return {'staff': staff, 'tools': mine, 'mcp': br.get('mcp') or [], 'skills': skills, 'mcp_servers': servers, 'brain': bool(br),
             'may': {'tools': bool(SW.CUSTOMER_TOOLS and SW.can(tp, 'brains', 'tools')), 'mcp': bool(SW.can(tp, 'brains', 'mcp')),
                     'install_skills': skills_ok(tp)},
-            'connect': sorted(TOOL_FORMS) + ['drive', 'email', 'llm']}
+            'connect': sorted(TOOL_FORMS) + ['email', 'llm'], 'connect_app': 'connect-app SLUG: a Composio app (gmail, googledrive, slack, notion…) -> its sign-in link'}
 
 
 # ---------------------------------------------------------------- workspace skills (docs/agent-skills.md → Workspace skills)
@@ -522,14 +545,11 @@ async def manage_api(A, req, p, method, tok):
             j = await wiring(A, T, staff, '/tools', 'PUT', {'tools': sorted((set(cur) | set(add)) - set(rem))}, who)
             return J(200, {'tools': [t for t in (j.get('brain') or {}).get('tools') or [] if t not in AUTO_IDS],
                            'note': 'Saved. The new tools work from the next message (a fresh session that still sees the recent chat).'})
+        if (m := re.fullmatch(r'/connect/app/([a-z0-9][a-z0-9_-]{0,63})', sub)) and method == 'POST':  # a Composio app: its sign-in link, and the app ticked for this agent
+            return J(200, await connect_app(A, T, staff, br, m[1], admin_only(tok, 'connect apps')))
         if (m := re.fullmatch(r'/connect/([a-z-]{2,20})', sub)) and method == 'POST':
             who = admin_only(tok, 'connect accounts')
             t = m[1]
-            if t == 'drive':
-                import google_drive as GD
-                try: url = await GD.start(A, T, who)
-                except GD.DriveError as e: raise ManageError(e.code, str(e)) from None
-                return J(200, {'sign_in_url': url, 'note': 'Send the person this Google sign-in link (no key in it; it expires in 15 minutes).'})
             if t in TOOL_FORMS: return J(201, await new_link(A, tok, 'tool', t, TOOL_FORMS[t][0]))
             if t == 'email': return J(201, await new_link(A, tok, 'email', staff, SW.staff_name(A, staff)))
             if t == 'llm': return J(201, await new_link(A, tok, 'llm', '', 'AI key'))

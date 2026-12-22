@@ -2,7 +2,6 @@
 // Native settings communicate with the bundled core through inherited pipes.
 // "Open at login" uses macOS's own login items. Built by build_app.sh (swiftc; macOS 13+). Windows gets its own native app.
 import AppKit
-import ApplicationServices
 import ServiceManagement
 import SwiftUI
 
@@ -20,6 +19,10 @@ struct Issue: Decodable, Identifiable {
 struct Diagnosis: Decodable { let checked: Double; let proxy: String?; let issues: [Issue]; let it_message: String? }
 
 struct AgentState: Decodable {
+    let login_service: Bool?
+    let remote_control: Bool?
+    let permissions: [String: Bool]?
+    let listed_as: String?
     let version: String; let paired: Bool; let name: String?; let server: String; let status: String; let error: String?
     let local_chrome: Bool; let local_brains: [LocalBrain]; let brain_login: String
     let paused: Bool; let mode: String; let session_min: Int; let folders: [String]; let sessions: [String: Int]; let log: [LogItem]
@@ -29,8 +32,39 @@ struct AgentState: Decodable {
 final class Agent: ObservableObject {
     @Published var state: AgentState?
     @Published var note = ""
-    @Published var axOK = AXIsProcessTrusted()
-    @Published var screenOK = CGPreflightScreenCaptureAccess()
+    @Published var statusIssue = ""
+    @Published var duplicateServer = ""
+    @Published var duplicateTarget = ""
+    private var warned = ""
+
+    func showDuplicate() {
+        let server = duplicateServer, target = duplicateTarget
+        guard !server.isEmpty else { return }
+        let alert = NSAlert()
+        alert.messageText = "An agent is already running on this Mac"
+        alert.informativeText = "Server: " + server + "\n\n" + (target.isEmpty
+            ? "Quit the existing agent from its original app or account. This copy will wait."
+            : "Keep the current agent or stop it and let this app take over. Stopping it may interrupt active work. Your pairing will be preserved.")
+        alert.addButton(withTitle: "Keep Existing")
+        if !target.isEmpty { alert.addButton(withTitle: "Stop and Take Over").hasDestructiveAction = true }
+        if alert.runModal() == .alertSecondButtonReturn && target == duplicateTarget && server == duplicateServer {
+            act(["action": "takeover", "target": target, "server": server])
+        }
+    }
+    private var preferences: NSWindow?
+
+    @MainActor func showSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        if let preferences { preferences.makeKeyAndOrderFront(nil); return }
+        let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(agent: self)))
+        window.title = "Palverse Agent Settings"
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+        window.setContentSize(NSSize(width: 600, height: 660))
+        window.center()
+        preferences = window
+        window.makeKeyAndOrderFront(nil)
+    }
     @Published var atLogin = SMAppService.mainApp.status == .enabled
     private var core: Process?
     private let demo = CommandLine.arguments.contains("--overlay-demo")  // shows the overlay at work, without the core
@@ -102,15 +136,19 @@ final class Agent: ObservableObject {
         }
         let started = Date()
         p.terminationHandler = { [weak self] _ in  // restart it; slowly when it stops at once (e.g. another copy already runs)
+            let replaced = p.terminationReason == .exit && p.terminationStatus == 73
             let wait = Date().timeIntervalSince(started) < 10 ? 30.0 : 3.0
             DispatchQueue.main.async {
                 guard let self, self.core === p else { return }
                 self.overlay.clear()
                 self.input = nil
+                self.state = nil
+                self.statusIssue = replaced ? "Another Palverse app took over this agent." : "Agent stopped. Check for another running copy. Retrying automatically."
                 let pending = Array(self.requests.values)
                 self.requests.removeAll()
                 for done in pending { done(["error": "The bundled agent stopped."]) }
             }
+            if replaced { return }
             DispatchQueue.main.asyncAfter(deadline: .now() + wait) { if let s = self, !s.quitting { s.launchCore() } }
         }
         do { try p.run(); core = p; input = stdin.fileHandleForWriting } catch { note = "Could not start the agent: \(error.localizedDescription)" }
@@ -142,7 +180,7 @@ final class Agent: ObservableObject {
             bytes.append(10)
             requests[id] = done
             try input.write(contentsOf: bytes)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 45) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + (action == nil ? 6 : 45)) { [weak self] in
                 self?.requests.removeValue(forKey: id)?(["error": "The bundled agent did not answer."])
             }
         } catch {
@@ -152,13 +190,29 @@ final class Agent: ObservableObject {
     }
 
     func refresh() {
-        axOK = AXIsProcessTrusted(); screenOK = CGPreflightScreenCaptureAccess(); atLogin = SMAppService.mainApp.status == .enabled
+        atLogin = SMAppService.mainApp.status == .enabled
         guard !refreshing, !acting else { return }
         refreshing = true
         call { payload in
             self.refreshing = false
-            if let data = try? JSONSerialization.data(withJSONObject: payload),
-               let state = try? JSONDecoder().decode(AgentState.self, from: data) { self.state = state }
+            self.duplicateServer = payload["duplicate"] as? String ?? ""
+            self.duplicateTarget = payload["target"] as? String ?? ""
+            let key = self.duplicateServer + "|" + self.duplicateTarget
+            if self.duplicateServer.isEmpty { self.warned = "" }
+            else if self.warned != key {
+                self.warned = key
+                DispatchQueue.main.async { self.showDuplicate() }
+            }
+            do {
+                let data = try JSONSerialization.data(withJSONObject: payload)
+                self.state = try JSONDecoder().decode(AgentState.self, from: data)
+                self.statusIssue = ""
+            } catch {
+                self.state = nil
+                if self.input != nil {
+                    self.statusIssue = payload["error"] as? String ?? "Could not read agent status. Retrying…"
+                }
+            }
         }
     }
 
@@ -183,19 +237,6 @@ final class Agent: ObservableObject {
         NSApp.activate(ignoringOtherApps: true)
         if p.runModal() == .OK, let u = p.url { act(["action": "add_folder", "path": u.path]) }
     }
-
-    func askAccessibility() {  // macOS shows its prompt and lists "Palverse Agent" (switched off) in Accessibility
-        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        axOK = AXIsProcessTrustedWithOptions(opts)
-        if !axOK { open("Privacy_Accessibility") }
-    }
-
-    func askScreen() {
-        screenOK = CGRequestScreenCaptureAccess()
-        if !screenOK { open("Privacy_ScreenCapture") }
-    }
-
-    func open(_ pane: String) { NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)")!) }
 
     func setAtLogin(_ on: Bool) {
         if on && state?.paired == true { act(["action": "service_off"]) }  // the older LaunchAgent would start a second copy
@@ -227,6 +268,35 @@ struct SettingsView: View {
     @State private var proxy: String?
 
     var body: some View {
+        VStack(spacing: 8) {
+            TabView {
+                general.tabItem { Label("General", systemImage: "gearshape") }
+                paired { remote($0) }.tabItem { Label("Remote Control", systemImage: "desktopcomputer") }
+                paired { access($0) }.tabItem { Label("Access", systemImage: "folder") }
+                paired { history($0) }.tabItem { Label("Activity", systemImage: "clock") }
+            }
+            HStack {
+                if !agent.note.isEmpty { Text(agent.note).lineLimit(3) }
+                Spacer()
+                Text("Palverse Agent \(agent.state?.version ?? "")")
+            }.font(.caption).foregroundStyle(.secondary)
+        }
+        .padding(16)
+        .frame(minWidth: 560, minHeight: 510)
+    }
+
+    private func paired<Content: View>(@ViewBuilder _ content: (AgentState) -> Content) -> some View {
+        Form {
+            if let state = agent.state, state.paired {
+                content(state)
+            } else {
+                Text(agent.state == nil ? "Check the agent status in General." : "Pair this Mac in General first.")
+                    .foregroundStyle(.secondary)
+            }
+        }.formStyle(.grouped)
+    }
+
+    private var general: some View {
         Form {
             if let d = agent.state?.diagnosis, !d.issues.isEmpty {
                 Section("Connection") {
@@ -269,80 +339,125 @@ struct SettingsView: View {
                         Button(s.paused ? "Resume" : "Pause") { agent.act(["action": s.paused ? "resume" : "pause"]) } }
                     if let e = s.error { Text(e).foregroundStyle(.red).font(.callout) }
                 }
-                Section("Asking you") {
-                    Picker("Before an agent acts", selection: Binding(get: { s.mode }, set: { agent.act(["action": "mode", "mode": $0]) })) {
-                        Text("Ask me (Allow once / Allow \(s.session_min) min)").tag("ask"); Text("Don't ask (a notification for each command)").tag("auto")
-                    }.pickerStyle(.radioGroup)
-                    Picker("“Allow … min” lasts", selection: Binding(get: { s.session_min }, set: { agent.act(["action": "session", "minutes": $0]) })) {
-                        ForEach([5, 10, 15, 30, 60, 120, 240, 480], id: \.self) { Text("\($0) min").tag($0) }
+                if s.login_service == true {
+                    Section("Background service") {
+                        Text("This Mac is using the existing Palverse service. It keeps running when you quit the app.")
                     }
-                    if !s.sessions.isEmpty {
-                        HStack { Text("Allowed now: " + s.sessions.map { "\($0.key) (\(($0.value + 59) / 60) min)" }.joined(separator: ", ")); Spacer()
-                            Button("Ask again") { agent.act(["action": "stop_sessions"]) } }
-                    }
-                    Toggle("Show notifications of what agents do", isOn: Binding(get: { s.notify ?? true },
-                        set: { agent.act(["action": "notifications", "enabled": $0]) }))
-                    Text("Stop an agent at once: move the mouse to the top-left corner of the screen.").foregroundStyle(.secondary).font(.callout)
-                }
-                Section("Local execution") {
-                    Toggle("Enable Remote Chrome", isOn: Binding(get: { s.local_chrome },
-                        set: { agent.act(["action": "local_chrome", "enabled": $0]) }))
-                    Picker("Provider", selection: $brainType) {
-                        Text("Codex").tag("codex")
-                        Text("Claude Code").tag("claude_code")
-                    }
-                    TextField("Brain name (optional)", text: $brainName)
-                    Button("Add Brain") { agent.act(["action": "local_brain_add", "type": brainType, "name": brainName]) }
-                    ForEach(s.local_brains) { brain in
-                        HStack {
-                            Text(brain.name)
-                            Spacer()
-                            Button("Sign in") { agent.act(["action": "local_brain_login", "id": brain.id]) }
-                            Button("Remove") { agent.act(["action": "local_brain_remove", "id": brain.id]) }
-                        }
-                    }
-                    if !s.brain_login.isEmpty { Text(s.brain_login).textSelection(.enabled) }
-                }
-                .disabled(agent.acting)
-                Section("Folders agents may read and write") {
-                    ForEach(s.folders, id: \.self) { f in
-                        HStack { Text(f).font(.system(.body, design: .monospaced)); Spacer()
-                            if s.folders.count > 1 { Button("Remove") { agent.act(["action": "remove_folder", "path": f]) } } }
-                    }
-                    Button("Add a folder…") { agent.addFolder() }
-                }
-                Section("macOS permissions") {
-                    HStack { Text("Accessibility (mouse and keyboard)"); Spacer()
-                        if agent.axOK { Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-                        else { Button("Ask macOS") { agent.askAccessibility() } } }
-                    HStack { Text("Screen Recording (screenshots)"); Spacer()
-                        if agent.screenOK { Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-                        else { Button("Ask macOS") { agent.askScreen() } } }
-                    Text("macOS lists it as “Palverse Agent”: switch it on in System Settings, then quit and reopen Palverse Agent.").foregroundStyle(.secondary).font(.callout)
                 }
                 Section("Start automatically") {
                     Toggle("Open Palverse Agent at login", isOn: Binding(get: { agent.atLogin }, set: { agent.setAtLogin($0) }))
                 }
-                Section("Recent actions") {
-                    if s.log.isEmpty { Text("Nothing yet.").foregroundStyle(.secondary) }
-                    ForEach(s.log.prefix(20)) { x in
-                        HStack(alignment: .top) {
-                            Text(Date(timeIntervalSince1970: x.t), style: .time).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
-                            VStack(alignment: .leading) { Text("\(x.who ?? "") · \(x.what ?? "")"); if let e = x.error { Text(e).foregroundStyle(.secondary).font(.caption) } }
-                            Spacer(); Text(x.status ?? "").foregroundStyle(x.status == "done" ? .green : x.status == "denied" ? .orange : .red)
-                        }
-                    }
-                }
                 Section { HStack { Text("Forget the pairing on this Mac (also remove it in Palverse).").foregroundStyle(.secondary); Spacer()
                     Button("Unpair", role: .destructive) { agent.act(["action": "unpair"]) } } }
             } else {
-                Text(agent.note.isEmpty ? "Starting the agent…" : agent.note)
+                Text(agent.statusIssue.isEmpty ? (agent.note.isEmpty ? "Starting the agent…" : agent.note) : agent.statusIssue)
             }
-            if !agent.note.isEmpty && agent.note != "…" { Text(agent.note).font(.callout).foregroundStyle(.secondary) }
-            Text("Palverse Agent \(agent.state?.version ?? "")").font(.caption).foregroundStyle(.tertiary)
+        }.formStyle(.grouped)
+    }
+
+    @ViewBuilder private func remote(_ s: AgentState) -> some View {
+        if let enabled = s.remote_control {
+            Section {
+                Toggle("Enable Remote Control", isOn: Binding(get: { enabled }, set: {
+                    agent.act(["action": "remote_control", "enabled": $0])
+                })).toggleStyle(.switch).disabled(agent.acting)
+                Text("Allow agents to see your screen, open apps and use the mouse and keyboard. Chat works with this off.")
+                    .foregroundStyle(.secondary)
+            }
+            if enabled {
+                Section("macOS permissions") {
+                    permission(s, "accessibility", "Accessibility", "Mouse and keyboard")
+                    permission(s, "screen", "Screen Recording", "Screenshots")
+                    Text("In System Settings, enable “\(s.listed_as ?? "Palverse Agent")”. Restart the agent if macOS asks.")
+                        .foregroundStyle(.secondary).font(.callout)
+                }.disabled(agent.acting)
+                Section {
+                    Text("Move the pointer to the top-left corner to stop control. Turning Remote Control off blocks new requests even if macOS permissions remain granted.")
+                }
+            }
+        } else {
+            Section("Update required") {
+                Text("The running agent is older and cannot enforce this setting. Switch to this app or update the background service.")
+                if !agent.duplicateTarget.isEmpty {
+                    Button("Review running agent…") { agent.showDuplicate() }
+                }
+            }
         }
-        .formStyle(.grouped)
-        .frame(minWidth: 520, minHeight: 600)
+        Section("Local Tools") {
+            Text("Remote Chrome and local brains work even when Remote Control is off.").font(.callout).foregroundStyle(.secondary)
+            Toggle("Enable Remote Chrome", isOn: Binding(get: { s.local_chrome },
+                set: { agent.act(["action": "local_chrome", "enabled": $0]) })).toggleStyle(.switch)
+            Picker("Provider", selection: $brainType) {
+                Text("Codex").tag("codex")
+                Text("Claude Code").tag("claude_code")
+            }
+            TextField("Brain name (optional)", text: $brainName)
+            Button("Add Brain") { agent.act(["action": "local_brain_add", "type": brainType, "name": brainName]) }
+            ForEach(s.local_brains) { brain in
+                HStack {
+                    Text(brain.name)
+                    Spacer()
+                    Button("Sign in") { agent.act(["action": "local_brain_login", "id": brain.id]) }
+                    Button("Remove") { agent.act(["action": "local_brain_remove", "id": brain.id]) }
+                }
+            }
+            if !s.brain_login.isEmpty { Text(s.brain_login).textSelection(.enabled) }
+        }
+        .disabled(agent.acting)
+    }
+
+    private func permission(_ s: AgentState, _ key: String, _ title: String, _ purpose: String) -> some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text(title)
+                Text(purpose).font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            if s.permissions?[key] == true {
+                Label("Allowed", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else {
+                Button("Ask macOS") { agent.act(["action": "ask_permissions", "which": key]) }
+                Button("Open Settings") { agent.act(["action": "permission", "which": key]) }
+            }
+        }
+    }
+
+    @ViewBuilder private func access(_ s: AgentState) -> some View {
+        Section("Asking you") {
+                            Picker("Before an agent acts", selection: Binding(get: { s.mode }, set: { agent.act(["action": "mode", "mode": $0]) })) {
+                                Text("Ask me (Allow once / Allow \(s.session_min) min)").tag("ask"); Text("Don't ask (a notification for each command)").tag("auto")
+                            }.pickerStyle(.radioGroup)
+                            Picker("“Allow … min” lasts", selection: Binding(get: { s.session_min }, set: { agent.act(["action": "session", "minutes": $0]) })) {
+                                ForEach([5, 10, 15, 30, 60, 120, 240, 480], id: \.self) { Text("\($0) min").tag($0) }
+                            }
+                            if !s.sessions.isEmpty {
+                                HStack { Text("Allowed now: " + s.sessions.map { "\($0.key) (\(($0.value + 59) / 60) min)" }.joined(separator: ", ")); Spacer()
+                                    Button("Ask again") { agent.act(["action": "stop_sessions"]) } }
+                            }
+                            Toggle("Show notifications of what agents do", isOn: Binding(get: { s.notify ?? true },
+                                set: { agent.act(["action": "notifications", "enabled": $0]) }))
+                            Text("Stop an agent at once: move the mouse to the top-left corner of the screen.").foregroundStyle(.secondary).font(.callout)
+                        }
+        Section("Folders agents may read and write") {
+                            ForEach(s.folders, id: \.self) { f in
+                                HStack { Text(f).font(.system(.body, design: .monospaced)); Spacer()
+                                    if s.folders.count > 1 { Button("Remove") { agent.act(["action": "remove_folder", "path": f]) } } }
+                            }
+                            Button("Add a folder…") { agent.addFolder() }
+                        }
+    }
+
+    @ViewBuilder private func history(_ s: AgentState) -> some View {
+        Section("Recent actions") {
+                            if s.log.isEmpty { Text("Nothing yet.").foregroundStyle(.secondary) }
+                            ForEach(s.log.prefix(20)) { x in
+                                HStack(alignment: .top) {
+                                    Text(Date(timeIntervalSince1970: x.t), style: .time).foregroundStyle(.secondary).frame(width: 70, alignment: .leading)
+                                    VStack(alignment: .leading) { Text("\(x.who ?? "") · \(x.what ?? "")"); if let e = x.error { Text(e).foregroundStyle(.secondary).font(.caption) } }
+                                    Spacer(); Text(x.status ?? "").foregroundStyle(x.status == "done" ? .green : x.status == "denied" ? .orange : .red)
+                                }
+                            }
+                        }
     }
 }
 
@@ -354,7 +469,8 @@ struct MenuContent: View {
             Text("\(s.name ?? "This Mac") · \(!s.paired ? "not paired" : s.paused ? "paused" : s.status)")
             if s.paired { Button(s.paused ? "Resume" : "Pause") { agent.act(["action": s.paused ? "resume" : "pause"]) } }
         } else { Text("Starting…") }
-        Button("Settings…") { NSApp.activate(ignoringOtherApps: true); openWindow(id: "settings") }.keyboardShortcut(",")
+        Button("Open Chat") { NSApp.activate(ignoringOtherApps: true); openWindow(id: "chat") }.keyboardShortcut("1")
+        Button("Settings…") { agent.showSettings() }.keyboardShortcut(",")
         Divider()
         Button("Quit Palverse Agent") { agent.quit() }.keyboardShortcut("q")
     }
@@ -373,13 +489,20 @@ enum MenuIcon {  // the Palverse robot (MenuIcon.png, a template image: macOS co
 @main
 struct PalverseAgentApp: App {
     @StateObject private var agent = Agent()
+    @StateObject private var chat = ChatStore()
     var body: some Scene {
+        Window("Palverse Agent — Chats", id: "chat") {
+            ChatView(chat: chat, agent: agent)
+                .onAppear { agent.refresh() }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    agent.refresh()
+                }
+        }
+            .defaultSize(width: 1080, height: 680)
         MenuBarExtra {
             MenuContent(agent: agent)
         } label: {
             Image(nsImage: agent.state?.status == "online" && agent.state?.paused == false ? MenuIcon.on : MenuIcon.off)
         }
-        Window("Palverse Agent", id: "settings") { SettingsView(agent: agent) }
-            .windowResizability(.contentSize)
     }
 }

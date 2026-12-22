@@ -1,5 +1,5 @@
 // Onboarding (api-py/onboarding.py guide): four steps, one at a time, for a workspace's owner or admin:
-// 1 your character (the boss's name) → 2 its first brain → 3 a tool (Browser if none) → 4 a first task done in Chat.
+// 1 your character (the boss's name) → 2 its first brain → 3 a tool (Google Drive first, through Composio) → 4 a first task done in Chat.
 // Until they are done, a twinkling button sits in the bottom-right corner and the top-right chips are hidden.
 // ☰ menu → Settings → Onboarding opens it any time. Everything shown is escaped.
 import { openWiring, openConnectors } from './staffwire.js';
@@ -61,7 +61,7 @@ body.pv-ob #feedChip,body.pv-ob #chatChip,body.pv-ob #issChip{display:none!impor
 #pvob .btn{padding:9px 16px;border:0;border-radius:9px;background:#3d7bff;color:#fff;font:600 14px system-ui;cursor:pointer}#pvob .btn.sec{background:#ffffff1a}#pvob .btn:disabled{opacity:.55;cursor:default}
 #pvob .err{color:#ff8f8f;margin-top:10px}#pvob .done-all{text-align:center;padding:10px 0}#pvob .done-all b{font-size:30px;display:block}`;
 
-let G = null, me0 = null, busy = false, err = '', pickTool = null, poll = null, view = null, busyMsg = '', obName = null, AP = null, apPick = null, apLinks = new Set(), pair = null, tgTimer = null, pickType = 'claude_code', pickBrain = null, SI = null, keyForm = false, signTimer = null, pickModel = null;  // pickModel: the open-source model chosen in step 2  // SI: a sign-in in progress {id, type, status, url, code}  // view: a step opened with Back
+let G = null, me0 = null, busy = false, err = '', pickTool = null, poll = null, view = null, busyMsg = '', obName = null, AP = null, apPick = null, apLinks = new Set(), pair = null, tgTimer = null, pickType = 'claude_code', pickBrain = null, SI = null, keyForm = false, signTimer = null, pickModel = null, waiting = null, appTimer = null;  // waiting: an app whose sign-in tab is open (the step goes on once it is connected)  // pickModel: the open-source model chosen in step 2  // SI: a sign-in in progress {id, type, status, url, code}  // view: a step opened with Back
 
 const staffOf = () => (G && G.boss) || '';
 async function load() { try { const s = await api('GET', ''); G = s.guide || null; } catch (e) { G = null; } return G; }
@@ -129,7 +129,7 @@ export async function openOnboarding(me) {
   delete root.dataset.congrats; root.innerHTML = '<div class="w"><p class="muted">Loading…</p></div>';
   await load(); fab();
   if (!G) { root.innerHTML = '<div class="w"><p class="muted">Onboarding is not available here.</p><div class="row"><button class="btn sec" data-close>Close</button></div></div>'; return; }
-  pickTool = G.tool || 'browser'; err = ''; obName = null;
+  pickTool = G.tool || G.suggest || 'browser'; err = ''; obName = null;
   const b = !G.steps[1].done && !SI && ((G.brains || []).find(x => BR[x.type]) || (G.existing || []).find(x => x.status === 'failed') || (G.existing || [])[0]);  // a brain set up already (e.g. before a reload or a reset): show it
   if (b) { const ok = b.status === 'working' || (G.brains || []).some(x => x.id === b.id); SI = { id: b.id, type: b.type, name: b.name, status: ok ? 'verified' : 'existing', failed: b.status === 'failed' }; pickType = b.type; }
   draw();
@@ -148,6 +148,23 @@ const BR = { claude_code: ['Claude Code', 'Advanced reasoning, coding and comple
   fireworks: ['Open-source models', 'DeepSeek, Qwen, MiniMax or GLM on Fireworks AI. Pay per token with your own key.', '◈', '#7fd1b9'] };
 const KEY_ONLY = t => t === 'fireworks';  // a key, no sign-in with a plan
 const brainLabel = t => t === 'fireworks' ? 'Fireworks AI' : BR[t] ? BR[t][0] : 'Direct API';
+
+function waitApp(id) {  // after its sign-in link: checked every 4 s; once Composio says it is connected, it is given to the boss and the task step opens
+  waiting = id; clearInterval(appTimer);
+  appTimer = setInterval(async () => {
+    if (!document.getElementById('pvob') || waiting !== id) { clearInterval(appTimer); return; }
+    if (busy) return;
+    await load(); const t = G && G.tools.find(x => x.id === id);
+    if (!t || !t.ready) { draw(); return; }
+    clearInterval(appTimer); waiting = null; busy = true; busyMsg = `${t.name} is connected. Giving it to ${G.name}…`; err = ''; draw();
+    try { await api('POST', '/tool', { tool: id }); view = null; } catch (e) { err = e.message; }
+    await load(); busy = false; fab(); draw();
+  }, 4000);
+}
+const toolIcon = t => t.id === 'browser' ? '🌐' : t.name === 'Google Drive' ? '📁' : t.kind === 'app' ? '🧩' : '🔌';
+const toolNote = t => t.id === 'browser' ? 'Open websites, read them, take screenshots'
+  : t.name === 'Google Drive' ? (waiting === t.id ? 'Waiting for the Google sign-in…' : t.ready ? (t.kind === 'mcp' ? 'Through your Composio sign-in' : 'Connected') : t.needs === 'composio' ? 'Connect Composio, then sign in with Google' : 'Sign in with Google when you continue')
+  : 'Connected';
 
 function appPicker(dis) {  // Tools → Connect another app: connect one, select it, Submit (the guide's own picker, not Agent Settings → Connectors)
   const n = esc(G.name);
@@ -232,8 +249,9 @@ function body() {
     <div class="row"><button class="btn" data-character${dis}>Save and continue</button></div>`;
   if (s.id === 'brain') return brainStep(dis);
   if (s.id === 'tools' && AP) return appPicker(dis);
-  if (s.id === 'tools') return `<h4>Pick a tool to start with</h4><p class="muted">${esc(G.name)} will use it for the first task. Not sure? Start with the Browser.</p>
-    <div class="pick">${G.tools.map(t => `<button type="button" data-tool="${esc(t.id)}" class="${pickTool === t.id ? 'on' : ''}">${t.id === 'browser' ? '🌐' : t.kind === 'app' ? '🧩' : '🔌'} ${esc(t.name)}<small>${t.id === 'browser' ? 'Open websites, read them, take screenshots' : 'Connected'}</small></button>`).join('')}</div>
+  if (s.id === 'tools') return `<h4>Pick a tool to start with</h4><p class="muted">${esc(G.name)} will use it for the first task. Not sure? Start with Google Drive: ${esc(G.name)} lists your 5 most recent files.</p>
+    <div class="pick">${G.tools.map(t => `<button type="button" data-tool="${esc(t.id)}" class="${pickTool === t.id ? 'on' : ''}">${toolIcon(t)} ${esc(t.name)}<small>${esc(toolNote(t))}</small></button>`).join('')}</div>
+    ${waiting && waiting === pickTool ? `<p class="muted">Finish the sign-in in the new tab. This step goes on by itself once it is connected. <button class="btn sec sm" data-tool-go${dis}>Open the sign-in again</button></p>` : ''}
     <div class="row">${backBtn('tools')}<button class="btn sec" data-connect${dis}>Connect another app</button><button class="btn" data-tool-go${G.tools.some(t => t.id === pickTool) ? dis : ' disabled'}>Continue</button></div>`;
   return `<h4>Get your first task done</h4><p class="muted">A simple task for ${esc(G.name)} with ${esc(G.tool_name)}. Change it if you like, then send it: the answer comes in Chat.</p>
     <textarea data-task maxlength="1000">${esc(G.task)}</textarea>
@@ -289,7 +307,7 @@ function bind(root) {
     if (d.tgConnect != null) { const token = root.querySelector('[data-tg-token]').value.trim(); if (!token) { err = 'Paste the token from BotFather first.'; drawCongrats(); return; }
       return actC(async () => { await wapi('PUT', '/' + encodeURIComponent(staffOf()) + '/channel', { type: 'telegram_bot', token }); await load(); await getPair(); }, 'Connecting the bot…'); }
     if (d.tgPair != null) return actC(getPair);
-    if (d.tool) { pickTool = d.tool; draw(); return; }
+    if (d.tool) { pickTool = d.tool; if (waiting && waiting !== d.tool) { waiting = null; clearInterval(appTimer); } draw(); return; }
     if (d.character != null) { const name = root.querySelector('[data-name]').value; return act(() => api('POST', '/character', { name }).then(() => { view = null; })); }
     if (d.btype) { pickType = d.btype; draw(); return; }
     if (d.backTo) { view = d.backTo; err = ''; draw(); return; }
@@ -324,7 +342,12 @@ function bind(root) {
     if (d.apLink) { const tab = window.open('', '_blank'); apLinks.add(d.apLink);
       return act(async () => { try { const r = await wapi('POST', '/' + encodeURIComponent(staffOf()) + '/connections/composio/link', { toolkit: d.apLink }); if (tab) tab.location = r.url; else location.assign(r.url); } catch (e) { if (tab) tab.close(); throw e; } }, 'Opening the sign-in…'); }
     if (d.apSubmit != null && apPick) return act(async () => { await load(); pickTool = apPick; AP = null; }, 'Adding the app…');  // back to the list, with it selected
-    if (d.toolGo != null) return act(() => api('POST', '/tool', { tool: pickTool }).then(() => { view = null; }));
+    if (d.toolGo != null) { const t = G.tools.find(x => x.id === pickTool);
+      if (t && !t.ready && t.needs === 'composio') { AP = { loading: true }; apPick = null; draw(); loadApps(); return; }  // Composio first (sign in, or its API key)
+      const tab = t && !t.ready ? window.open('', '_blank') : null;  // the app's sign-in: a new tab, opened now (a later one is blocked)
+      return act(async () => { try { const r = await api('POST', '/tool', { tool: pickTool });
+        if (r.link) { if (tab) tab.location = r.link; else window.open(r.link, '_blank', 'noopener'); waitApp(pickTool); return; }
+        if (tab) tab.close(); view = null; } catch (e) { if (tab) tab.close(); throw e; } }, t && !t.ready ? `Opening the ${t.name} sign-in…` : undefined); }
     if (d.backTool != null) return act(() => api('POST', '/tool/reset', {}));
     if (d.openChat != null) { root.remove(); openAgentChat(me0, staffOf()); return; }
     if (d.taskGo != null) {

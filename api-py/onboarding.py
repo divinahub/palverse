@@ -64,20 +64,24 @@ async def state(A, T, email, role):
 
 
 # ---------------------------------------------------------------- the step-by-step guide (☰ menu → Settings → Onboarding)
-# 1 character (the boss's name) -> 2 its first brain -> 3 a tool (Browser if none) -> 4 a first task done in Chat.
-# Each step opens only when the one before is done.
+# 1 character (the boss's name) -> 2 its first brain -> 3 a tool (Google Drive first, through Composio) -> 4 a first task done in Chat.
+# Each step opens only when the one before is done. An app that is not connected yet: Continue answers its sign-in link (composio.link).
+DRIVE, DRIVE_NAME = 'googledrive', 'Google Drive'  # the first tool offered (Composio's Google Drive app)
+DRIVE_TASK = ('List the 5 files I changed most recently in my Google Drive. For each one give its name, what kind of file it is, '
+              'when it was last changed and its link. If Google Drive is not connected yet, send me the link to connect it.')
 TASKS = {  # a first task for each tool: one simple thing it can show
     'browser': 'Open https://palverse.io, take a screenshot of the page and send it to me here, then tell me in 5 short bullet points what Palverse can help me with.',
     'gmail': 'Read my 5 latest emails and give me a one-line summary of each.', 'outlook': 'Read my 5 latest emails and give me a one-line summary of each.',
     'googlecalendar': 'What is on my calendar in the next 7 days? List it by day.', 'slack': 'List my Slack channels and summarize the latest messages in the busiest one.',
     'notion': 'List my 5 most recently edited Notion pages with a one-line summary of each.', 'github': 'List my GitHub repositories with the most recent activity.',
-    'googledrive': 'List the 5 files I changed most recently in Google Drive.', 'airtable': 'List my Airtable bases and the tables in each.',
+    'googledrive': DRIVE_TASK, 'airtable': 'List my Airtable bases and the tables in each.',
     'supabase': 'List the tables in my Supabase database and how many rows each has.', 'buffer': 'List my Buffer channels and my next scheduled posts.',
     'composio-connect': 'Check which apps I have connected in Composio, then use one of them to show me something useful from my account.',
 }
 
 
 def task_for(tool, name):
+    if name == DRIVE_NAME: return DRIVE_TASK  # Composio's slug for it, whatever it is
     return TASKS.get(tool) or f'Use {name} to show me something useful from my account: list a few of my latest items and summarize them.'
 
 
@@ -88,18 +92,23 @@ async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=T
     person = (b.get('staffList') or [{}])[0].get('name') or 'Alex'
     w = wires.get(boss) or {}
     brain = (w.get('brain') or {}).get('ref') in working_ids
-    tools = [{'id': 'browser', 'name': 'Browser', 'kind': 'skill', 'ready': True}]  # every boss has it (staff_wiring.BOSS_ON)
+    # Google Drive first: connected (ready), its sign-in link on Continue (the workspace's Composio key), or Composio to connect first (needs)
+    drive = {'id': DRIVE, 'name': DRIVE_NAME, 'kind': 'app', 'ready': False, 'needs': 'composio'}
+    tools = [drive, {'id': 'browser', 'name': 'Browser', 'kind': 'skill', 'ready': True}]  # the browser: every boss has it (staff_wiring.BOSS_ON)
     try:
+        import composio as CP
         ok = {t: bool(await TA.tacc(A).find_one({'tenant_id': T, 'tool': t}, {'_id': 1})) for t in ('airtable', 'supabase', 'buffer', 'composio')}  # connected accounts (workspace_ok needs Video Maker)
         tools += [{'id': t, 'name': t.capitalize(), 'kind': 'skill', 'ready': True} for t in ('airtable', 'supabase', 'buffer') if ok.get(t)]
+        cs = CP.connect_pub(await CP.connect_server(A, T))
         if ok.get('composio'):
-            import composio as CP
             cat = await CP.catalog(A, T); cat = cat if isinstance(cat, list) else (cat or {}).get('groups', [])  # catalog() gives the groups
             names = {a['slug']: a['name'] for g in cat for a in g['apps'] if a.get('slug')}
-            tools += [{'id': x['toolkit'], 'name': names.get(x['toolkit'], x['toolkit']), 'kind': 'app', 'ready': True}
-                      for x in await CP.accounts(A, T) if x.get('status') == 'ACTIVE' and x.get('toolkit')]
-        import composio as CP2
-        cs = CP2.connect_pub(await CP2.connect_server(A, T))
+            drive['id'] = next((sl for sl, n in names.items() if n == DRIVE_NAME), DRIVE)  # Composio's slug for Google Drive
+            live = [x['toolkit'] for x in await CP.accounts(A, T) if x.get('status') == 'ACTIVE' and x.get('toolkit')]
+            drive.update(ready=drive['id'] in live, needs=None)
+            tools += [{'id': x, 'name': names.get(x, x), 'kind': 'app', 'ready': True} for x in dict.fromkeys(live) if x != drive['id']]
+        elif cs and cs['signed_in']:  # Sign in with Composio only: Drive through the Composio Connect server (it asks for Drive's sign-in in chat)
+            drive.update(kind='mcp', mcp=cs['id'], ready=True, needs=None)
         if cs and cs['signed_in']: tools.append({'id': 'composio-connect', 'name': 'Composio apps', 'kind': 'mcp', 'mcp': cs['id'], 'ready': True})  # Sign in with Composio
     except Exception as e: print('onboarding tools', T, type(e).__name__, flush=True)
     tool = ob.get('tool'); tname = next((x['name'] for x in tools if x['id'] == tool), tool or '')
@@ -126,7 +135,7 @@ async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=T
     return {'steps': steps, 'done': all(x['done'] for x in steps), 'boss': boss, 'name': person, 'agent_host': agent_host,
             'celebrated': bool(ob.get('celebrated_at')), 'telegram': telegram, 'hidden': bool(ob.get('hidden')),  # hidden: no popup on each visit (Reset shows it again)
             'brains': brains, 'existing': existing, 'open_models': open_models, 'brain_name': next((b['name'] for b in pool if b['id'] == ref), '') if brain else '',
-            'tools': tools, 'tool': tool, 'tool_name': tname, 'task': task_for(tool, tname) if tool else '', 'task_sent': bool(ob.get('task_at'))}
+            'tools': tools, 'suggest': drive['id'], 'tool': tool, 'tool_name': tname, 'task': task_for(tool, tname) if tool else '', 'task_sent': bool(ob.get('task_at'))}
 
 
 async def set_character(A, T, email, role, o):
@@ -144,12 +153,18 @@ async def set_character(A, T, email, role, o):
 
 
 async def set_tool(A, T, email, role, o):
-    """Step 3: the tool for the first task. Browser is always there; another one is ticked in the boss's Tools."""
+    """Step 3: the tool for the first task. Browser is always there; another one is ticked in the boss's Tools.
+    An app not connected yet (Google Drive): nothing is saved, the answer is its Composio sign-in link {link}; Continue again once it is connected."""
     import staff_wiring as SW
     st = await state(A, T, email, role); g = st.get('guide') or {}
     if not g.get('steps') or not g['steps'][1]['done']: return 409, {'error': 'Connect a brain first.'}
     t = next((x for x in g['tools'] if x['id'] == o.get('tool')), None)
     if not t: return 400, {'error': 'Choose one of the tools shown.'}
+    if not t.get('ready'):
+        if t.get('needs') == 'composio': return 409, {'error': f'{t["name"]} comes through Composio: connect Composio first.', 'needs': 'composio'}
+        import composio as CP
+        try: return 200, {'link': await CP.link(A, T, t['id']), 'app': t['id']}
+        except CP.ComposioError as e: return e.code, {'error': str(e)}
     boss = g['boss']
     if t['id'] != 'browser':
         code, w = await wiring(A, T, email, role, f'{SW.BASE}/{boss}', 'GET')

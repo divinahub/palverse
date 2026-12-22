@@ -908,7 +908,7 @@ async def system_skills(A, fresh=False):
 # The self-hosted edition has no Website Builder, Customer Insights, Video Transcriber or Video Maker (api-py/app.py SELF_OFF): nor their skills.
 BOSS_ON = {'browser'}  # always on for the Business Owner (self-hosted edition): its browser; Connectors' apps only when ticked in its Tools (connecting one there ticks it)
 SELF_ONLY_SKILLS = {'browser'}  # the bundle's agent has its own Chromium (skills/browser); palverse.io's agent host does not
-SELF_OFF_SKILLS = {'website', 'insights', 'transcriber', 'video-maker', 'remote-chrome', 'images', 'speech', 'drive'}  # remote-chrome: palverse.io's Selenium Grid; images, speech: Video Maker's
+SELF_OFF_SKILLS = {'website', 'insights', 'transcriber', 'video-maker', 'remote-chrome', 'images', 'speech'}  # remote-chrome: palverse.io's Selenium Grid; images, speech: Video Maker's
 
 
 # Workspace owners/admins may give their own staff tools (skills and permissions). Shell is root on the shared agent host:
@@ -946,7 +946,6 @@ def shell_ok(tp):
 
 # Skills that work through an account. Customer workspaces (sandboxed) use their own; ours use Palverse's (tool_accounts.py).
 SKILL_ACCOUNTS = {
-    'drive': 'Connect a Google account first (the ☰ menu → Connectors → Google Drive).',
     'airtable': 'Connect Airtable first (the ☰ menu → Connectors → Airtable).',
     'supabase': 'Connect Supabase first (the ☰ menu → Connectors → Supabase).',
     'buffer': 'Connect your Buffer first (the ☰ menu → Connectors).',
@@ -1753,7 +1752,7 @@ async def poll_bot(A, wid):
 
 
 # ---------------------------------------------------------------- approvals in the chat (email: "Ask me each time")
-TAP_RE = re.compile(r'^(?:(mail|sheet):((?:ma|sa)_[0-9a-f]{16}):(ok|no)|(ask):(aq_[0-9a-f]{16}):(ok|always|no)|(task):(at_[0-9a-f]{16}):(ok|no)|(iss):(\d{1,9}):(ok|no|close|shut|reopen))$')  # mail: an email to send; sheet: a risky Google Sheet change (google_drive.py); ask / task: a colleague's question or task (agent_ask.py); iss: Execute / Reject / Close an issue assigned to this agent (agent_issues.py)
+TAP_RE = re.compile(r'^(?:(mail):(ma_[0-9a-f]{16}):(ok|no)|(ask):(aq_[0-9a-f]{16}):(ok|always|no)|(task):(at_[0-9a-f]{16}):(ok|no)|(iss):(\d{1,9}):(ok|no|close|shut|reopen))$')  # mail: an email to send; ask / task: a colleague's question or task (agent_ask.py); iss: Execute / Reject / Close an issue assigned to this agent (agent_issues.py)
 
 
 async def ask_approval(A, wid, chat_id, text, aid, kind='mail'):
@@ -1761,8 +1760,7 @@ async def ask_approval(A, wid, chat_id, text, aid, kind='mail'):
     wire = await W(A).find_one({'id': wid})
     if not wire or (wire.get('channel') or {}).get('type') != 'telegram_bot': return False
     if not await C(A).find_one({'wid': wid, 'chat_id': str(chat_id)}): return False
-    yes = '✅ Approve & apply' if kind == 'sheet' else '✅ Approve & send'
-    kb = {'inline_keyboard': [[{'text': yes, 'callback_data': f'{kind}:{aid}:ok'}, {'text': '✖️ Reject', 'callback_data': f'{kind}:{aid}:no'}]]}
+    kb = {'inline_keyboard': [[{'text': '✅ Approve & send', 'callback_data': f'{kind}:{aid}:ok'}, {'text': '✖️ Reject', 'callback_data': f'{kind}:{aid}:no'}]]}
     await asyncio.to_thread(tg_call, CHANNELS['telegram_bot'].token(A, wire), 'sendMessage',
                             {'chat_id': chat_id, 'text': text[:TG_MAX], 'disable_web_page_preview': True, 'reply_markup': kb})
     return True
@@ -1797,11 +1795,8 @@ async def tap(A, wire, cq):
         except WiringError: await CHANNELS['telegram_bot'].send(A, wire, str(chat_id), line)
         return
     kind, aid, ok = m[1], m[2], m[3] == 'ok'
-    await answer(('Applying…' if kind == 'sheet' else 'Sending…') if ok else 'Rejected.')
-    if kind == 'sheet':
-        import google_drive as GD
-        line = await GD.sheet_approval_tap(A, wire['tenant_id'], wire['staff'], aid, ok, who)
-    else: line = await A.mail_approval_tap(wire['tenant_id'], wire['staff'], aid, ok, who)
+    await answer('Sending…' if ok else 'Rejected.')
+    line = await A.mail_approval_tap(wire['tenant_id'], wire['staff'], aid, ok, who)
     try: await asyncio.to_thread(tg_call, tok, 'editMessageText', {'chat_id': chat_id, 'message_id': msg.get('message_id'),
                                                                      'text': (str(msg.get('text') or '') + '\n\n' + line)[:TG_MAX], 'disable_web_page_preview': True})
     except WiringError: await CHANNELS['telegram_bot'].send(A, wire, str(chat_id), line)
@@ -1853,7 +1848,7 @@ async def resume_turn(A, wid, chat_id, label, text, role=None, via=None):
 async def resume_after_approval(A, wire, chat_id, kind, line, who):
     """After Approve / Reject: start the agent's next turn in that chat with the result, so it continues the task (or stops)."""
     try:
-        what = 'Google Sheet change' if kind == 'sheet' else 'email'
+        what = 'email'
         if line.startswith('✅'): todo = ('It is done now. Continue the task you were working on from where you stopped (the next steps, if any), '
                                          'then report briefly.')
         elif line.startswith('✖️'): todo = (f'It was rejected: do not make this {what}, and do not try another way to do the same. '
@@ -2101,6 +2096,16 @@ async def pool_api(A, req, path, method, tenant, owner=False, tp=None, email=Non
     return A.J(404, {'error': 'Brain instance not found.'})
 
 
+def desktop_brain_route(path, method):
+    """Allow only the Brain Pool operations used by the desktop chat picker."""
+    if path == BASE: return method == 'GET'
+    if path == BASE + '/_/brain-rotation': return method == 'PUT'
+    if path == POOL: return method == 'POST'
+    if re.fullmatch(BASE + r'/[A-Za-z0-9_-]{1,64}/brain', path): return method in ('PUT', 'DELETE')
+    m = re.fullmatch(POOL + r'/brain_[0-9a-f]{32}(/verify|/browser-login)?', path)
+    return bool(m and method in {None: ('PUT', 'DELETE'), '/verify': ('POST',), '/browser-login': ('GET', 'POST', 'PUT')}[m[1]])
+
+
 async def api(A, req, path, method, email, tenant, role):
     # Interactive desktop is a signed-in owner operation. Never expose it through agent_manage.settings.
     view = re.fullmatch(re.escape(BASE) + r'/_/computers/(dv_[0-9a-f]{12})/viewer', path)
@@ -2177,6 +2182,7 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
     """agent=True: an agent applying what an owner/admin asked for in its chat (agent_manage.py). It gets the workspace's rules,
     never the platform owner's, and its own running turn does not block or reset the change (the next turn starts fresh)."""
     if role not in ('owner', 'admin') and email != A.OWNER_EMAIL: return A.J(403, {'error': 'Workspace owner or admin only.'})
+    desktop = getattr(req, 'headers', {}).get('authorization', '').startswith('Bearer pvchat_')
     owner = email == A.OWNER_EMAIL and not agent
     tp = None if owner else await tperm(A, tenant)  # platform console: what this workspace may use
     ws = tp if tp is not None else await tperm(A, tenant)  # the workspace's own rules, also when the platform owner looks at it
@@ -2219,7 +2225,7 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
         if path == POOL or path.startswith(POOL + '/'):  # each workspace's own brain pool (owner/admin); the platform owner reaches every pool
             if method != 'GET' and not path.endswith('/run') and not can(tp, 'brains', 'pool'):
                 raise WiringError(403, 'An own brain pool is not enabled for this workspace. Ask Palverse to turn it on.')
-            return await pool_api(A, req, path, method, tenant, owner, tp, email)
+            return await pool_api(A, req, path, method, tenant, owner and not desktop, tp, email)
         if path == BASE and method == 'GET':
             rows = {w['staff']: w async for w in W(A).find({'tenant_id': tenant})}
             refs = [row['brain']['ref'] for row in rows.values() if (row.get('brain') or {}).get('ref')]
@@ -2250,6 +2256,12 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
                                                    key=lambda u: ('workspace' in u, u.get('workspace', ''), u['name']))}  # this workspace's agents first
             fallback = min((b for b in listed if b.get('local_active') and b['tenant_id'] == tenant),
                            key=lambda b: (b['created'], b['id']), default=None)
+            # Chat sessions never get channel pairing codes, skill accounts or unrelated settings.
+            if desktop:
+                return A.J(200, {'rotation': rot, 'workspace': tenant,
+                    'pool': [pool_public(A, b) | {'assigned_count': assigned.get(b['id'], 0)} | share_info(b) | computer(b) for b in listed],
+                    'staff': [{'staff': k, 'wiring': {'brain': {'id': (w.get('brain') or {}).get('ref')
+                        or (fallback['id'] if fallback and not w.get('brain') else None)}}} for k, w in rows.items()]})
             for staff_id, row in rows.items():
                 ref = (row.get('brain') or {}).get('ref')
                 if ref:
@@ -2294,9 +2306,6 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
             return await WSF.owner_api(A, req, sub, method, tenant, staff, email)
         body = (await A.jbody(req, 30000) or {}) if method in ('PUT', 'POST') else {}
         if not isinstance(body, dict): raise WiringError(400, 'Invalid request.')
-        if sub == '/sheet-changes' and method == 'GET':  # Connections → Google Drive → Changes: what the workspace's agents changed in Sheets
-            import google_drive as GD
-            return A.J(200, {'changes': await GD.owner_log(A, tenant)})
         if sub == '/connections' or sub.startswith('/connections/'):  # its tools' accounts (tool_accounts.py)
             if method != 'GET' and not (owner or (CUSTOMER_TOOLS and can(tp, 'brains', 'tools'))): raise WiringError(403, 'Tools are not enabled for this workspace. Ask Palverse to turn them on.')
             import tool_accounts as TA
@@ -2346,11 +2355,12 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
             if (wire.get('channel') or {}).get('type') in CHANNELS: await CHANNELS[wire['channel']['type']].teardown(A, wire)
             await C(A).delete_many({'wid': wire['id']}); upd['channel'] = {}
         elif sub == '/brain' and method == 'PUT':
+            if desktop and set(body) != {'id'}: raise WiringError(400, 'Select a brain from the pool.')
             if 'id' in body:
                 ident = body['id']
                 # a workspace assigns brains from its own pool; the platform owner may assign any (sharing a Palverse brain)
                 in_use = isinstance(ident, str) and bool(await W(A).find_one({'tenant_id': tenant, 'brain.ref': ident}))  # another agent here uses it
-                brain = await P(A).find_one({'id': ident} if owner or in_use else {'id': ident, '$or': [{'tenant_id': tenant}, {'shared_with': tenant}]}) if isinstance(ident, str) else None
+                brain = await P(A).find_one({'id': ident} if (owner and not desktop) or in_use else {'id': ident, '$or': [{'tenant_id': tenant}, {'shared_with': tenant}]}) if isinstance(ident, str) else None
                 if not brain or (brain.get('local_device') and brain['tenant_id'] != tenant):
                     raise WiringError(404, 'Brain instance not found.')
                 previous = wire.get('brain') or {}
@@ -2422,6 +2432,7 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
         await W(A).update_one({'id': wire['id']}, {'$set': upd})
         wire = await W(A).find_one({'id': wire['id']})
         if method in ('PUT', 'DELETE') and sub in ('', '/brain', '/tools', '/mcp'): await announce_changes(A, tenant, staff, before, wire, email)
+        if desktop and sub == '/brain': return A.J(200, {'ok': True})
         if sub == '/channel' and method == 'PUT' and not wire.get('pair_code'):  # first link code right away
             await W(A).update_one({'id': wire['id']}, {'$set': {'pair_code': secrets.token_hex(4), 'pair_expires': now_ms() + PAIR_TTL, 'pair_by': email}})
             wire = await W(A).find_one({'id': wire['id']})

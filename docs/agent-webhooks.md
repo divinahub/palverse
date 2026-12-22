@@ -41,26 +41,7 @@ status}` at once. Then:
   events (the workspace's webhooks; `mine` marks its own); only an owner or admin creates, changes, deletes, sees a URL or adds a
   handler (`auto.py add --name … --prompt … --webhook wh_…`, for any webhook of the workspace).
 
-## Sheet watch (Google Sheets, no script in the sheet)
+Google Sheet watches (2026-12) were removed on 2026-12-22 with Palverse's own Google Drive tool: Google Drive, Docs and Sheets
+come through Composio now (docs/composio.md). Old watch records (`source: 'sheet'`) stay hidden and do nothing.
 
-A Google Sheet can be watched (`api-py/sheet_watch.py`) through the workspace's Google Drive connection. Set up in Agent Settings →
-🧰 Tools → Google Drive → 👁 **Watch** (shown only while Drive is connected): find the sheet or paste its link, a tab or range
-(default the first tab), how often (1–60 minutes), and how the agent handles each change. The watch belongs to the agent whose
-Tools it was set up from; no other agent is chosen. With an instruction, that agent acts on each change (a handler, reporting in
-its chat); without one, it posts a short note in its chat. The instruction can be changed on the open watch. A watch is a webhook
-record with `source: 'sheet'` and no URL (it is not in the Webhooks list and its public URL answers 404); its events, note and
-handler work like a webhook's. API `/api/wiring/<staff>/watches` (GET, POST {sheet, range, every_min, prompt}), `/watches/<id>`
-(GET with changes, PUT {prompt}, DELETE), `/watches/sheets` (POST {q}).
-
-- Stored as `agent_webhooks.watch` (`file`, `name`, `url`, `range`, `every_min`, `next_at`, `modified`, `checked_at`, `changed_at`,
-  `error`); the last copy of the values in Mongo `sheet_snapshots` (`hook`, `values`, up to 20,000 cells).
-- Each check (from the automations scheduler, claimed by moving `next_at`) asks Drive for the file's `modifiedTime` and
-  `lastModifyingUser`; unchanged → done (one call). Changed → read the range (Sheets API, formatted values), compare with the copy,
-  store the new copy and, when cells differ, record one event on the webhook with method `SHEET` and the body
-  `{source: google_sheet, spreadsheet, url, range, tab, changed_count, changes: [{cell, old, new}] (first 200), rows_before,
-  rows_after, changed_by: {name, email}, modified}`. Notes read "📊 Orders · Sheet1 · 3 cells changed by Ada — B2: pending → paid …".
-- The first check only keeps the copy. Formatting-only changes and changes in other tabs make no event. Google errors (sign-in
-  expired, not shared, in the trash) show on the page and the next check waits 30 minutes. Up to 10 watches per workspace.
-- "Who" is the last person who edited the file before the check, not per cell; formula results that change count as changes.
-
-Tests: `api-py/tests/webhooks_test.py`, `api-py/tests/sheet_watch_test.py`.
+Tests: `api-py/tests/webhooks_test.py`.

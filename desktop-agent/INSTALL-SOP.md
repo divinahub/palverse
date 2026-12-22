@@ -55,7 +55,7 @@ The executables are written to `desktop-agent/dist/`. The build downloads and ve
 
 The script runs tests, verifies the signed universal bundle and ZIP, backs up the app in `/Applications` if present, and opens the installed copy.
 
-Open **Palverse Agent → Settings** in the menu bar. Enter the pairing code if prompted and confirm **Online**. Leave **Ask me** selected. For keyboard and mouse actions, grant **Accessibility**. For screenshots, grant **Screen Recording**. Use **Ask macOS** in Settings to open the relevant permission pane, then quit and reopen the app after granting permission. Local ad hoc builds can require permission again after a rebuild. Enable **Open Palverse Agent at login** if desired.
+Open **Palverse Agent → Settings** in the menu bar. Enter the pairing code if prompted and confirm **Online**. Leave **Ask me** selected. Only if desktop control is needed, turn on **Settings → Remote Control → Enable Remote Control**. For keyboard and mouse actions, grant **Accessibility**. For screenshots, grant **Screen Recording**. Use **Ask macOS** in Settings to open the relevant permission pane, then quit and reopen the app after granting permission. Local ad hoc builds can require permission again after a rebuild. Enable **Open Palverse Agent at login** if desired.
 
 ## Linux VPS
 

@@ -5,7 +5,6 @@ import remote_agents as RAG
 import staff_wiring as SWR
 import tenant_admin as TADM  # platform console: workspace owner, access, plan, permissions
 import tool_accounts as TACC  # tool connections: Buffer, AI keys, ElevenLabs, per-agent mailboxes
-import google_drive as GDRV  # Google Drive, Docs and Sheets for agents (one Google account per workspace)
 import data_tools as DTOOLS  # Airtable and Supabase for agents (one account each per workspace)
 import automations as AUT
 import agent_manage as AMG
@@ -199,7 +198,7 @@ tries: dict = {}
 SELF_HOSTED = os.environ.get('PV_EDITION', '') == 'self'
 VERSION = os.environ.get('PV_VERSION', '').strip() or '0.1.0'  # shown in the menu's System status
 SELF_OFF = ('/api/billing', '/api/departments', '/api/ra', '/api/admin/tenants', '/api/admin/backups', '/api/admin/settings', '/api/admin/signups',
-            '/api/early-access', '/api/members', '/api/sb', '/api/ins', '/api/vm', '/api/transcripts', '/api/drive', '/api/mail/oauth')  # and palverse.io's apps: Website Builder, Customer Insights, Video Maker, Video Transcriber (their skills too: staff_wiring.SELF_OFF_SKILLS)
+            '/api/early-access', '/api/members', '/api/sb', '/api/ins', '/api/vm', '/api/transcripts', '/api/mail/oauth')  # and palverse.io's apps: Website Builder, Customer Insights, Video Maker, Video Transcriber (their skills too: staff_wiring.SELF_OFF_SKILLS)
 ROBOT_DESIGN = {'look': 'robot', 'theme': 'night', 'ws': 'office', 'style': 'cartoon'}
 def self_off(p): return SELF_HOSTED and any(p == x or p.startswith(x + '/') or p.startswith(x + '?') for x in SELF_OFF)
 SITE_PAGES = os.environ.get('PV_SITE_PAGES', '1') != '0'  # palverse.io's own pages (early access, pricing, terms, learn); the self-hosted bundle: 0
@@ -2154,11 +2153,6 @@ async def handle(req: Request, full: str):
             if not au: return J(401, {'error': 'invalid token'})
             if not rate_ok(rl_key(req)): return too_many()
             return await DTOOLS.agent_api(sys.modules[__name__], req, p, method, au[2], tool)
-    if (p == '/api/drive' or p.startswith('/api/drive/')) and req.headers.get('authorization', '').startswith('Bearer '):
-        d = await SWR.skill_token_doc(sys.modules[__name__], req, 'drive')  # an agent's Drive skill: per-turn token; the workspace's Google account
-        if not d: return J(401, {'error': 'invalid token'})
-        if not rate_ok(rl_key(req)): return too_many()
-        return await GDRV.agent_api(sys.modules[__name__], req, p, method, d['tenant_id'], d['staff'], d.get('chat'))  # chat: where Approve goes
     if (p == '/api/mail' or p.startswith('/api/mail/')) and (req.headers.get('authorization', '').startswith('Bearer ') or req.headers.get('x-api-key')):
         au = await token_auth(req)  # v105: staff mailboxes; a staff token reaches only its own mailbox
         au = au or await SWR.skill_token_auth(sys.modules[__name__], req, 'mail')  # an agent's email skill: per-turn token, its own mailbox only
@@ -2232,7 +2226,6 @@ async def handle(req: Request, full: str):
     if p in ('/pricing', '/terms', '/privacy', '/refund', '/learn', '/learn/getting-started', '/learn/credits'): return send(200, PAGES_HTML, {'content-type': CT['.html'], 'cache-control': 'no-store'})  # v203
     if p.startswith('/f/') and method in ('GET', 'HEAD'): return await PFL.serve(sys.modules[__name__], req, p, method)  # an agent's public file (public_files.py)
     if p == '/api/mail/oauth/callback' and method == 'GET': return await TACC.oauth_callback(sys.modules[__name__], req)  # mailbox sign-in (state binds workspace + agent)
-    if p == '/api/drive/oauth/callback' and method == 'GET': return await GDRV.callback(sys.modules[__name__], req)  # Google Drive sign-in (state binds the workspace)
     if p == '/api/mcp/callback' and method == 'GET': return await MCPP.callback(sys.modules[__name__], req)  # MCP server OAuth (state binds workspace + server)
     if p == '/setup' and method == 'GET': return send(200, SETUP_HTML, {'content-type': CT['.html'], 'cache-control': 'no-store', 'referrer-policy': 'no-referrer'})
     if p.startswith(('/api/setup', '/api/auth/password')):  # first-run setup, password sign-in, invite links (accounts.py): no session yet
@@ -2246,14 +2239,27 @@ async def handle(req: Request, full: str):
         elif p == '/api/auth/password' and method == 'POST' and PASSWORD_LOGIN: code, body, em = await ACC.sign_in(A_, o, ip)
         elif p == '/api/auth/password/set' and method == 'POST' and PASSWORD_LOGIN: code, body, em = await ACC.redeem(A_, o, ip)
         else: return J(404, {'error': 'not found'})
-        if em and not await user_tenants(em): code, body, em = 403, {'error': f'no workspace access for {em}; ask a workspace owner to invite you'}, None
+        if em and not await user_tenants(em):
+            if 'chat_token' in body: await ACC.chat_session(A_, 'Bearer ' + body['chat_token'], revoke=True)
+            code, body, em = 403, {'error': f'no workspace access for {em}; ask a workspace owner to invite you'}, None
         if not em: return J(code, body)
         await MEM.update_many({'email': em, 'status': 'invited'}, {'$set': {'status': 'active', 'joined': now_ms()}})
+        if 'chat_token' in body: return J(code, body)
         return send(code, dumps(body), {'content-type': 'application/json', 'set-cookie': session_cookie(em)})
     if OWNER_EMAIL is None and not p.startswith(('/brand/', '/assets/', '/favicon', '/apple-touch-icon', '/site.webmanifest', '/api/auth/config')):
         return J(503, {'error': 'Palverse is not set up yet: open /setup', 'setup': True}) if p.startswith('/api/') else send(302, b'', {'location': '/setup', 'cache-control': 'no-store'})
     if p == '/login': return send(200, LOGIN, {'content-type': CT['.html'], 'cache-control': 'no-store'})
     ck = req.headers.get('cookie', ''); email = valid(ck)
+    auth_chat = req.headers.get('authorization', '')
+    if auth_chat.startswith('Bearer pvchat_'):
+        import accounts as ACC
+        if p == '/api/auth/chat/logout' and method == 'POST':
+            await ACC.chat_session(sys.modules[__name__], auth_chat, revoke=True)
+            return J(200, {'ok': True})
+        allowed = ((p == '/api/me' and method == 'GET') or (p == '/api/tenant' and method == 'POST')
+                   or p == '/api/agentchat' or p.startswith('/api/agentchat/') or SWR.desktop_brain_route(p, method)
+                   or (method == 'GET' and re.fullmatch(r'/api/sessions/claude/ra_[0-9a-f]{12}', p)))  # a chat's steps (Progress), read only
+        email = await ACC.chat_session(sys.modules[__name__], auth_chat) if PASSWORD_LOGIN and allowed else None
     TS = await user_tenants(email) if email else []
     if p in ('/', '/home') and HOME_HTML and SITE_PAGES and not SELF_HOSTED and (p == '/home' or not (email and TS)):  # the website; signed in, / is the office
         return send(200, HOME_HTML, {'content-type': CT['.html'], 'cache-control': 'no-store'})

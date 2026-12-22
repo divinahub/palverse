@@ -69,14 +69,14 @@ class MailApprovalTest(unittest.IsolatedAsyncioTestCase):
         try:
             key = (self.wire['id'], '555')
             busy = asyncio.get_running_loop().create_future(); SW.RUNS[key] = busy  # the agent is still replying
-            job = asyncio.create_task(SW.resume_after_approval(self.A, self.wire, '555', 'sheet', '✅ Approved by Sam and applied.', 'Sam'))
+            job = asyncio.create_task(SW.resume_after_approval(self.A, self.wire, '555', 'mail', '✅ Approved by Sam and sent.', 'Sam'))
             await asyncio.sleep(0.05); self.assertEqual(started, [])  # waits for the current reply
             busy.set_result(None); SW.RESUME_WAIT = 30
             old_sleep = asyncio.sleep
             await asyncio.wait_for(job, 10)
             await old_sleep(0)
             self.assertEqual(len(started), 1); t = started[0]['text']
-            self.assertIn('Sam tapped Approve', t); self.assertIn('Google Sheet change', t); self.assertIn('Continue the task', t)
+            self.assertIn('Sam tapped Approve', t); self.assertIn('email request', t); self.assertIn('Continue the task', t)
             await SW.resume_after_approval(self.A, self.wire, '555', 'mail', '✖️ Rejected by Sam. Not sent.', 'Sam'); await old_sleep(0)
             self.assertIn('do not make this email', started[-1]['text'])
             await SW.resume_after_approval(self.A, self.wire, '999', 'mail', '✅ x', 'Sam'); await old_sleep(0)  # not a linked chat

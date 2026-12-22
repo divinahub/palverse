@@ -13,6 +13,22 @@ async def main():
     A = types.SimpleNamespace(db=AsyncMongoMockClient()['t'], OWNER_EMAIL=None, ORIGINS=('https://team.example.com',), setup_workspaces=setup_workspaces)
     await ACC.ensure_indexes(A)
 
+    # Each Mac session is independently revocable. A password change clears every device.
+    login = dict(email='mac@example.org', password='testing only 123', desktop='chat')
+    await ACC.set_password(A, login['email'], login['password'])
+    async def desktop():
+        code, body, _ = await ACC.sign_in(A, login, '127.0.0.1')
+        assert code == 200
+        return 'Bearer ' + body['chat_token']
+    one, two = await desktop(), await desktop()
+    assert one != two and await ACC.chat_session(A, one) == login['email']
+    assert one[7:] not in str(await ACC.users(A).find_one({'email': login['email']}))
+    await ACC.chat_session(A, one, revoke=True)
+    assert not await ACC.chat_session(A, one) and await ACC.chat_session(A, two)
+    await ACC.set_password(A, login['email'], 'another password 456')
+    assert not await ACC.chat_session(A, two)
+    await ACC.users(A).delete_one({'email': login['email']})
+
     # passwords: scrypt, never stored as given; weak ones refused
     h = ACC.hash_pw('correct horse battery'); assert h.startswith('scrypt$') and 'correct' not in h
     assert ACC.check_pw('correct horse battery', h) and not ACC.check_pw('wrong one here', h) and not ACC.check_pw('x', 'junk')

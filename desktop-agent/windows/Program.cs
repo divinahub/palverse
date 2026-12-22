@@ -111,9 +111,10 @@ static class Program
 
         bool updated = args.Contains("--updated");
         using var mutex = new Mutex(true, @"Local\PalverseAgent.Tray", out bool first);
-        if (!first)
+        // Interactive duplicates are resolved by the worker's server-specific lock.
+        if (!first && !updated && args.Contains("--background")) return 0;
+        if (!first && updated)
         {
-            if (!updated) return 0;
             // Started by the previous version's updater: wait for it to quit, then take over.
             try { if (!mutex.WaitOne(TimeSpan.FromSeconds(60))) return 0; }
             catch (AbandonedMutexException) { }
@@ -258,8 +259,11 @@ sealed class TrayApp : ApplicationContext
         catch (Exception ex) when (ex is UnauthorizedAccessException or IOException or System.Security.SecurityException) { }
     }
 
+    string? warnedDuplicate;
+
     void LaunchCore()
     {
+        if (core is { HasExited: true, ExitCode: 73 }) { ExitThread(); return; }
         if (core is { HasExited: false } || DateTime.UtcNow < retryAt) return;
         core?.Dispose();
         core = null;
@@ -352,7 +356,29 @@ sealed class TrayApp : ApplicationContext
             try
             {
                 LaunchCore();
+                if (quitting) return;
                 var response = await Send();
+                if (response.TryGetProperty("duplicate", out var duplicate))
+                {
+                    string server = duplicate.GetString() ?? "";
+                    string target = response.GetProperty("target").GetString() ?? "";
+                    if (warnedDuplicate != server + "|" + target)
+                    {
+                        warnedDuplicate = server + "|" + target;
+                        string message = $"An agent is already running on this PC for {server}.";
+                        if (target.Length == 0)
+                            MessageBox.Show(message + " Stop it from its original app or account first.", Name);
+                        else if (MessageBox.Show(message + "\n\nStop it and take over? Active work may be interrupted.",
+                            Name, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes)
+                        {
+                            await Act(new { action = "takeover", server, target });
+                            return;
+                        }
+                        ExitThread();
+                        return;
+                    }
+                }
+                else warnedDuplicate = null;
                 // The status always carries "error" (null, or the connection problem while offline): only an answer
                 // without "version" is a failed request (0.8.6-0.8.8 treated every status as failed: stuck on Starting…).
                 requestError = CoreError(response);

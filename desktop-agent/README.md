@@ -7,6 +7,41 @@ Native apps are available for macOS and Windows. The shared core also runs from 
 **Mac users:** follow [Install Palverse Agent on your Mac](INSTALL-MAC.md), step by step (the app, or Terminal with start at login,
 and how agents ask for passwords). See the [installation SOP](INSTALL-SOP.md) for pairing and verification on Windows, macOS, and Linux.
 
+## Chat on macOS
+
+Open **Chat** from the menu bar and sign in with your workspace owner or admin email and password.
+Check the server address before signing in. For self-hosting, enter the HTTPS origin or a localhost URL.
+Chats restores your workspace after a restart using a session token in macOS Keychain. Your password is never saved.
+Sign out from the workspace menu to remove the token and revoke it on the server. A password reset revokes all desktop sessions.
+Older servers only issue a seven-day cookie. Update the server and sign in again to enable persistent sessions.
+
+Select an agent and send a message. Try `/help`, `/status` or `/automations`. **Stop** interrupts a running turn.
+`/new` clears this conversation, including its history in the web app under Agents → Chat. Telegram has separate history.
+Use **Settings** (⌘,) for pairing, permissions, local brains and recent actions. Chat works without pairing. Remote Control is off by default. Enable it under **Settings → Remote Control** to request Accessibility and Screen Recording permissions. The same tab includes **Local Tools** for Remote Chrome and local brains. These work independently of the Remote Control switch.
+
+### Switch brains from Chats
+
+Click the brain or model name in the chat header to open **Brain Pool**. Choose a working brain for the selected agent.
+A switch starts fresh model sessions across that agent’s channels. The chat transcript stays visible.
+Stop active turns before switching. Auto-rotation and the pool order apply to the entire workspace.
+
+Add a Codex or Claude Code brain and complete provider sign-in. Use the menu beside a brain to verify, reconnect,
+rename, reorder or remove it. Disconnect assigned agents before deletion. Shared brains are managed in the originating
+workspace. For local brains, use **Settings → Remote Control** on the paired computer.
+
+## One worker per computer and server
+
+When another worker is connected to the same Palverse server, the second app warns you.
+**Keep Existing** leaves that worker running. **Stop and Take Over** interrupts its work and starts
+the new worker after the old one releases its lock. This does not unpair the computer or uninstall
+a login service. A configured service can resume when the app quits.
+
+For a terminal session, confirm the prompt or run `python3 palverse_agent.py run --take-over`.
+Unattended starts never replace a worker without an explicit request. If the other worker belongs to
+another OS account or is an older version the app cannot verify, stop it from its original account.
+The lock uses the server URL, ignoring hostname case, default ports and trailing slashes. Different
+servers can run in separate configuration folders. Upgrade all installations for cross-profile detection.
+
 ## Use
 
 1. Palverse → Agent Settings (the agent that should use the computer) → Capabilities → 💻 Computers → **Add a computer**: a code.
@@ -166,9 +201,8 @@ palverse-agent autostart on | off
 palverse-agent status | doctor | mode ask|auto | folders | proxy URL | pair CODE | unpair
 ```
 
-The command line keeps its own pairing and settings in `%LOCALAPPDATA%\Palverse Agent CLI\config`, so it can run beside the app:
-pair each with its own code and Palverse lists two computers (this one as `PC-NAME (PowerShell)` by default). Pausing or removing
-one does not stop the other, and both act as the same Windows user. One command-line copy runs per Windows user. The
+The command line keeps its own pairing and settings in `%LOCALAPPDATA%\Palverse Agent CLI\config`.
+It can run alongside the app when each connects to a different server. The
 command line does not update itself: use `palverse-agent update`. The background copy runs only while the user is signed in, and
 one started over SSH ends with that SSH session. Keep the script plain ASCII and compatible with Windows PowerShell 5.1.
 

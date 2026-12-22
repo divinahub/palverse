@@ -35,8 +35,8 @@ in chats (Telegram) or in the app, and the agents run on AI "brains" (Claude Cod
 | `staff_wiring.py` | Agent Settings: channels (Telegram), brains, the Brain Pool, auto-rotate, tools, and routing a chat message to a brain turn (`inbound` → `work`). |
 | `remote_agents.py` | The API side of the agent host (forwarding, brain specs). |
 | `agent_manage.py`, `agent_ask.py`, `agent_issues.py`, `agent_calendar.py` | What agents can do from their own chats: change their tools, ask colleagues, manage issues, add calendar events. |
-| `automations.py`, `webhooks.py`, `sheet_watch.py` | Scheduled agent tasks, inbound webhooks, Google Sheet watches. |
-| `mcp_pool.py`, `composio.py`, `data_tools.py`, `google_drive.py`, `tool_accounts.py` | Outside tools an agent can use and the accounts behind them. |
+| `automations.py`, `webhooks.py` | Scheduled agent tasks, inbound webhooks. |
+| `mcp_pool.py`, `composio.py`, `data_tools.py`, `tool_accounts.py` | Outside tools an agent can use and the accounts behind them. |
 | `devices.py`, `desktop_view.py` | Paired computers (desktop agent). |
 | `blobstore.py`, `public_files.py`, `workspace_files.py` | Files: local disk or R2, public links, an agent's workspace. |
 | `tenant_admin.py`, `system_settings.py`, `resource_limits.py`, `backups_admin.py` | The platform console (the platform owner's admin workspace). |

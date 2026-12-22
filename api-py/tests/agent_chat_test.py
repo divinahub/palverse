@@ -7,9 +7,10 @@ import app as A
 from mongomock_motor import AsyncMongoMockClient
 from starlette.requests import Request
 
-async def call(method, path, body=None, cookie=''):
+async def call(method, path, body=None, cookie='', bearer=''):
     data = json.dumps(body).encode() if body is not None else b''
     h = [(b'content-type', b'application/json'), (b'host', b'palverse.io')] + ([(b'cookie', cookie.encode())] if cookie else [])
+    if bearer: h.append((b"authorization", ("Bearer " + bearer).encode()))
     sent = []
     async def rcv():
         if sent: return {'type': 'http.disconnect'}
@@ -56,6 +57,44 @@ async def main():
     await db.memberships.insert_one({'tenant_id': A.DEF_T, 'email': 'mem@pv.io', 'role': 'member', 'status': 'active'})
     ck = A.session_cookie(owner).split(';')[0] + '; pv_t=' + A.DEF_T
     mem = A.session_cookie('mem@pv.io').split(';')[0] + '; pv_t=' + A.DEF_T
+
+    # The Mac token works without a browser session and cannot access other APIs.
+    import accounts as ACC
+    await ACC.set_password(A, owner, 'desktop test password')
+    code, result, headers = await call('POST', '/api/auth/password', {'email': owner, 'password': 'desktop test password', 'desktop': 'chat'})
+    assert code == 200 and 'set-cookie' not in headers, code
+    token = result['chat_token']
+    assert (await call('GET', '/api/me', bearer=token))[1]['email'] == owner
+    assert (await call('GET', '/api/agentchat', bearer=token))[0] == 200
+    assert (await call('GET', '/api/activity', bearer=token))[0] == 401
+    ses = '/api/sessions/claude/ra_0123456789ab'  # a chat's steps: read only (the session is checked by Sessions' own route)
+    assert (await call('GET', ses, bearer=token))[0] != 401
+    assert (await call('POST', ses + '/stop', {}, bearer=token))[0] == 401
+    assert (await call('DELETE', ses, bearer=token))[0] == 401
+    assert (await call('GET', '/api/sessions/claude', bearer=token))[0] == 401
+    pool = '/api/wiring/_/brain-pool'
+    assign = '/api/wiring/' + boss + '/brain'
+    assert (await call('GET', '/api/wiring/' + boss, bearer=token))[0] == 401
+    code, created, _ = await call('POST', pool, {'name': 'Desktop', 'type': 'codex', 'auth': 'login'}, bearer=token)
+    assert code == 201, created
+    ident = created['id']
+    assert (await call('PUT', assign, {'id': ident}, bearer=token))[0] == 409
+    await SW.P(A).update_one({'id': ident}, {'$set': {'verified_by_environment': {SW.verification_scope(A): 1}}})
+    assert (await call('PUT', assign, {'id': ident, 'tools': []}, bearer=token))[0] == 400
+    code, result, _ = await call('PUT', assign, {'id': ident}, bearer=token)
+    assert code == 200 and result == {'ok': True}, result
+    assert (await call('PUT', pool + '/' + ident, {'name': 'Renamed'}, bearer=token))[0] == 200
+    assert (await call('PUT', '/api/wiring/_/brain-rotation', {'enabled': True, 'order': [ident]}, bearer=token))[0] == 200
+    code, info, _ = await call('GET', '/api/wiring', bearer=token)
+    assert code == 200 and info['pool'][0]['name'] == 'Renamed' and info['rotation']['enabled'], info
+    assert info['staff'][0]['wiring'] == {'brain': {'id': ident}} and 'llm' not in info
+    assert (await call('DELETE', pool + '/' + ident, {}, bearer=token))[0] == 409
+    assert (await call('DELETE', assign, bearer=token))[0] == 200
+    assert (await call('DELETE', pool + '/' + ident, {}, bearer=token))[0] == 200
+    await SW.W(A).delete_one({'staff': boss})
+    await SW.RT(A).delete_one({'_id': A.DEF_T})
+    assert (await call('POST', '/api/auth/chat/logout', bearer=token))[0] == 200
+    assert (await call('GET', '/api/agentchat', bearer=token))[0] == 401
 
     # Chat: the agents; an agent without a wiring cannot answer yet
     code, d, _ = await call('GET', '/api/agentchat', cookie=ck)

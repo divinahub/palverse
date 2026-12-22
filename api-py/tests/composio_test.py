@@ -114,4 +114,35 @@ class ComposioTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(await A.db.tool_accounts.find_one({'tenant_id': 'acme', 'tool': 'composio'}))
 
 
+    async def test_agent_connect_app(self):  # manage.py connect-app SLUG: the sign-in link, and the app ticked for the agent
+        import agent_manage as AM
+        A = app(); saved = []
+        old = AM.wiring
+        async def wiring(A_, T, staff, sub, method, body, who): saved.append((staff, sub, method, body)); return {}
+        AM.wiring = wiring
+        try:
+            with self.assertRaises(AM.ManageError) as e: await AM.connect_app(A, 'acme', 'ann', {}, 'googledrive', 'o@x')
+            self.assertEqual(e.exception.code, 409)  # no Composio key yet
+            await CP.save_key(A, 'acme', KEY, 'o@x', TA.hint)
+            r = await AM.connect_app(A, 'acme', 'ann', {'tools': ['email', 'agent-tools'], 'apps': ['gmail']}, 'googledrive', 'o@x')
+            self.assertEqual((r['sign_in_url'], r['ticked']), ('https://connect.composio.dev/link/abc', True))
+            self.assertEqual(saved, [('ann', '/tools', 'PUT', {'tools': ['email'], 'apps': ['gmail', 'googledrive']})])
+            r = await AM.connect_app(A, 'acme', 'ann', {'tools': ['composio']}, 'slack', 'o@x')  # every app already: nothing to tick
+            self.assertTrue(r['ticked']); self.assertEqual(len(saved), 1)
+        finally: AM.wiring = old
+
+    async def test_onboarding_drive_sign_in_link(self):  # Onboarding → Tools: Google Drive not connected -> its sign-in link, nothing saved
+        import onboarding as OB
+        A = app(); await CP.save_key(A, 'acme', KEY, 'o@x', TA.hint)
+        old = OB.state
+        drive = {'id': 'googledrive', 'name': 'Google Drive', 'kind': 'app', 'ready': False, 'needs': None}
+        async def state(A_, T, email, role): return {'guide': {'boss': 'boss', 'steps': [{'done': True}, {'done': True}], 'tools': [drive]}}
+        OB.state = state
+        try:
+            self.assertEqual(await OB.set_tool(A, 'acme', 'o@x', 'owner', {'tool': 'googledrive'}), (200, {'link': 'https://connect.composio.dev/link/abc', 'app': 'googledrive'}))
+            drive['needs'] = 'composio'
+            code, body = await OB.set_tool(A, 'acme', 'o@x', 'owner', {'tool': 'googledrive'}); self.assertEqual((code, body['needs']), (409, 'composio'))
+        finally: OB.state = old
+        self.assertIn('5 files', OB.task_for('googledrive', 'Google Drive')); self.assertEqual(OB.task_for('google_drive', 'Google Drive'), OB.DRIVE_TASK)
+
 if __name__ == '__main__': unittest.main()

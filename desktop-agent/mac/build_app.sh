@@ -21,7 +21,7 @@ esac
 APP="dist/Palverse Agent.app"; TMP=$(mktemp -d)
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 for A in $ARCHS; do
-  swiftc -parse-as-library -swift-version 5 -O -target $A-apple-macos13.0 -o "$TMP/pa-$A" mac/PalverseAgent.swift mac/ControlOverlay.swift
+  swiftc -parse-as-library -swift-version 5 -O -target $A-apple-macos13.0 -o "$TMP/pa-$A" mac/PalverseAgent.swift mac/ControlOverlay.swift mac/Chat.swift mac/ChatStore.swift
 done
 lipo -create -output "$APP/Contents/MacOS/Palverse Agent" "$TMP"/pa-*; rm -rf "$TMP"
 cp palverse_agent.py "$APP/Contents/Resources/palverse_agent.py"

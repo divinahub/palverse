@@ -1,6 +1,6 @@
 ---
 name: agent-tools
-description: See and change your own tools (skills) and MCP servers, write and install new skills for the workspace (also Claude skills from a GitHub link), add a new MCP server, connect accounts (Airtable, Supabase, Buffer, Speech, Google Drive, your mailbox, AI keys) through a secure one-time link, and publish files from your workspace to a public link (your public folder) to share them with anyone, e.g. a video for Buffer. Use when asked what you can do, to give you a tool, to add or connect an MCP server or an account, when a tool says it is not connected, or when a file must be shared, sent as a link, or needs a public URL.
+description: See and change your own tools (skills) and MCP servers, write and install new skills for the workspace (also Claude skills from a GitHub link), add a new MCP server, connect accounts (Airtable, Supabase, Buffer, Speech, your mailbox, AI keys) through a secure one-time link, connect a Composio app (Google Drive, Gmail, Slack, Notion, GitHub…) with its sign-in link, and publish files from your workspace to a public link (your public folder) to share them with anyone, e.g. a video for Buffer. Use when asked what you can do, to give you a tool, to add or connect an MCP server or an account, when a tool says it is not connected, or when a file must be shared, sent as a link, or needs a public URL.
 ---
 # Your tools and MCP servers
 
@@ -16,7 +16,8 @@ Run `python3 {dir}/manage.py <command>`.
 | `mcp-signin ID` | An OAuth sign-in link for an MCP server |
 | `mcp-test ID` | Check a server and list its tools |
 | `mcp-delete ID` | Remove a server from the whole workspace (every agent loses it) |
-| `connect TOOL` | Connect an account: `airtable`, `supabase`, `buffer`, `speech`, `email` (your mailbox), `llm` (an AI key for the Brain Pool) → secure link; `drive` → Google sign-in link |
+| `connect TOOL` | Connect an account: `airtable`, `supabase`, `buffer`, `speech`, `email` (your mailbox), `llm` (an AI key for the Brain Pool) → secure link |
+| `connect-app SLUG` | A Composio app the person wants you to use (`googledrive`, `gmail`, `googlecalendar`, `slack`, `notion`, `github`…) → its sign-in link; the app is ticked in your Tools |
 | `secret "LABEL"` | A password or code you must type for this task (a website's sign-in, the computer's login) → secure link. LABEL says what it is for, e.g. `Shopee sign-in for shop@example.com` |
 | `link ID` | Whether a secure link (`sec_…`) was used: pending / done / failed / expired |
 
@@ -38,6 +39,10 @@ Run `python3 {dir}/manage.py <command>`.
   the recent chat. Tell the person so.
 - Shell is always on for every agent (in a sandbox for customer workspaces): it is not a tool you switch on or off.
 - A skill that needs an account (`needs` in `status`) cannot be switched on until it is connected: connect it first.
+- **The person wants you to use an app you cannot reach yet** (Google Drive, Gmail, Slack…, or a Composio tool says the app is
+  not connected): do not stop at "it is not connected". Run `connect-app SLUG` (Composio's app name, e.g. `googledrive`) and send
+  the link it prints; when they say it is done, carry on (from the next message if the app was just ticked). If your Composio
+  tools offer their own connection link for the app, that link works too.
 - MCP server names: lowercase letters, digits and dashes (`kymo`, `notion-team`). The URL must be the server's https MCP
   endpoint. Use `--auth oauth` when the service signs in with an account (the person opens the sign-in link), `token` when it
   takes an API key (secure link), `none` for open servers.

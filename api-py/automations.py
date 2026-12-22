@@ -252,10 +252,6 @@ async def tick(A):
         import webhooks as WH
         await WH.tick(A)  # queued webhook events start their handler automations
     except Exception as e: print('webhook events', type(e).__name__, e, flush=True)
-    try:
-        import sheet_watch as SWT
-        await SWT.tick(A)  # sheet watches due: did the Google Sheet change? (an event on the webhook when it did)
-    except Exception as e: print('sheet watch', type(e).__name__, e, flush=True)
 
 
 async def fire(A, a):

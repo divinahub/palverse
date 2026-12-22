@@ -75,17 +75,20 @@ The service starts when someone logs in to the Mac. For a Mac that restarts with
 
 ## Permissions and everyday use
 
-Screenshots need **Screen Recording** permission, and mouse and keyboard control need **Accessibility**. macOS asks the first
-time an agent tries. Switch the permission on in **System Settings → Privacy & Security**, then restart the agent. With the
-app, the permission is for **Palverse Agent**; with the Terminal service, it is for **python3**.
+Remote Control starts off. Chat and pairing need no Accessibility or Screen Recording permission.
+To let agents use this Mac’s screen, mouse and keyboard, open **Settings → Remote Control** and turn on
+**Enable Remote Control**. The Terminal service has the same switch on its local settings page.
+Allow **Accessibility** for mouse and keyboard input and **Screen Recording** for screenshots.
+Use **Ask macOS** to retry a permission or **Open Settings** to review it. Restart only if macOS asks.
+Turning Remote Control off blocks new desktop actions. Commands, file access and local tools are managed separately.
 
 By default, agents may only use the folder `~/Palverse`, and your Mac asks Allow or Deny before each action.
 
 | To do this | App (Option A) | Terminal (Option B) |
 | --- | --- | --- |
 | See if it is online | Menu-bar icon | `python3 palverse_agent.py status` |
-| Let agents use another folder | Settings → Folders | `python3 palverse_agent.py folders add ~/Documents` |
-| Stop the Allow / Deny dialog | Settings → Ask mode | `python3 palverse_agent.py mode auto` |
+| Let agents use another folder | Settings → Access | `python3 palverse_agent.py folders add ~/Documents` |
+| Stop the Allow / Deny dialog | Settings → Access | `python3 palverse_agent.py mode auto` |
 | Find out why it cannot connect | Settings | `python3 palverse_agent.py doctor` |
 | Remove it | Quit from the menu bar, move the app to the Trash | `python3 palverse_agent.py service off`, then delete `~/palverse-agent` |
 

@@ -181,10 +181,8 @@ async def workspace_ok(A, T):
     k = await vmk(A, T)
     db = getattr(A, 'db', None)
     buffer = bool(db is not None and await tacc(A).find_one({'tenant_id': T, 'tool': 'buffer'}, {'_id': 1}))
-    import google_drive as GD
-    drive = bool(db is not None and await GD.connected(A, T))
     data = {t: bool(db is not None and await tacc(A).find_one({'tenant_id': T, 'tool': t}, {'_id': 1})) for t in ('airtable', 'supabase', 'composio')}
-    return {**data, 'drive': drive, 'buffer': buffer}
+    return {**data, 'buffer': buffer}
 
 
 async def buffer_server(A, T):
@@ -225,8 +223,6 @@ async def status(A, T, staff, own):
         out['email'] = ({'state': 'connected', 'detail': detail, 'provider': d.get('provider'), **extra} if d
                         else {'state': 'palverse', 'detail': detail + ' (set up by Palverse)', **extra} if file_box
                         else {'state': 'not_connected', 'detail': 'A mailbox for this agent'})
-    import google_drive as GD
-    out['drive'] = await GD.status(A, T)  # no Palverse fallback: every workspace connects its own Google account
     import data_tools as DT
     out |= await DT.status(A, T)  # Airtable, Supabase: the workspace's own
     c = await tacc(A).find_one({'tenant_id': T, 'tool': 'composio'})  # no Palverse fallback: every workspace uses its own Composio project
@@ -322,9 +318,6 @@ async def disconnect(A, T, staff, tool, email=None):
         if (await macc(A).delete_one({'tenant_id': T, 'staff': staff})).deleted_count:
             import staff_wiring as SW
             SW.announce(A, T, staff, '📭 Disconnected the mailbox', email)
-    elif tool == 'drive':
-        import google_drive as GD
-        await GD.disconnect(A, T)
     elif tool in ('airtable', 'supabase'): await tacc(A).delete_one({'tenant_id': T, 'tool': tool})
     elif tool == 'composio':
         import composio as CP
@@ -395,11 +388,6 @@ async def api(A, req, sub, method, body, T, staff, email, own):
         return A.J(200, {'tools': await status(A, T, staff, own), 'llm': await llm_list(A, T),
                          'mail_providers': [{'id': k, 'label': v['label'], 'password': v['password'], 'help': SELF_HELP.get(k, v['help']) if getattr(A, 'SELF_HOSTED', False) else v['help'],
                                              'signin': k in cfg} for k, v in MAIL_PROVIDERS.items()]})
-    if parts[:1] == ['drive'] and getattr(A, 'SELF_HOSTED', False): return A.J(404, {'error': 'Google Drive is a Connector here (the ☰ menu → Connectors).'})
-    if parts == ['drive', 'oauth'] and method == 'POST':
-        import google_drive as GD
-        try: return A.J(200, {'authorize_url': await GD.start(A, T, email)})
-        except GD.DriveError as e: raise ToolError(e.code, str(e)) from None
     if parts[:1] == ['composio'] and len(parts) > 1:  # Composio -> Apps: connected apps, the app list, a sign-in link, disconnect
         import composio as CP
         try:
@@ -455,7 +443,5 @@ async def ensure_indexes(A):
     await llm(A).create_index([('tenant_id', 1), ('id', 1)], unique=True)
     await states(A).create_index('state', unique=True)
     await states(A).create_index('expire_at', expireAfterSeconds=0)
-    import google_drive as GD
-    await GD.ensure_indexes(A)
     await A.db.mail_approvals.create_index('id', unique=True)  # emails waiting for Approve in the chat (app.mail_ask)
     await A.db.mail_approvals.create_index('expire_at', expireAfterSeconds=0)

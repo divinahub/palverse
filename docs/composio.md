@@ -13,6 +13,23 @@ per-turn server in `api-py/staff_wiring.py`, skill `skills/composio`, UI in `fro
 3. Connect apps: Connections → Composio → **Apps** (search, pick an app, sign in on Composio's page in a new tab, ↻ Refresh),
    or let an agent send the sign-in link in chat when it needs an app.
 
+Google Drive, Docs and Sheets come only through Composio (`googledrive`, `googledocs`, `googlesheets`): Palverse's own Google
+Drive tool was removed on 2026-12-22.
+
+## Using an app that is not connected yet: the sign-in link comes by itself
+
+With the workspace's API key, wanting an app is enough: Palverse makes that app's Composio sign-in link (`composio.link`).
+- Agent Settings → Tools: ticking an app that is not connected opens its sign-in in a new tab; once it is connected it is saved
+  for the agent (`autoPick`).
+- Onboarding (☰ → Settings → Onboarding), step Tools: **Google Drive** is the first tool offered, and the first task lists the
+  5 most recently changed files. Continue on a Drive that is not connected opens its sign-in; the step goes on by itself once
+  Composio reports it ACTIVE (`POST /api/onboarding/tool` answers `{link}` instead of saving the tool).
+- In chat: `manage.py connect-app SLUG` (skill agent-tools, owner or admin) answers the sign-in link and ticks the app for that
+  agent (`agent_manage.connect_app`). Composio's own `COMPOSIO_MANAGE_CONNECTIONS` tool gives links for apps already ticked.
+
+With only **Sign in with Composio** (no API key) Palverse cannot list apps or make links: the person connects apps at
+app.composio.dev (or the Composio Connect MCP server asks for them in chat).
+
 ## How it works
 
 - Composio REST v3.1 (`https://backend.composio.dev/api/v3.1`, header `x-api-key`).

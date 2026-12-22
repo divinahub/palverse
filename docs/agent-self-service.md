@@ -33,7 +33,7 @@ Chat messages are kept (the chat log, `LOG_KEEP`, Telegram's own history, the ag
    encrypted where the tool reads it (`mcp_pool.secret_fields`, `tool_accounts.connect`, `tool_accounts.llm_api`, the channel setup),
    then posts "✅ … connected" in the chat. One use (claimed atomically), 30 minutes, 5 tries for a wrong key; the status (never the
    key) is kept a day for `manage.py link sec_…`. Errors are logged by type only (an error text could quote the key).
-2. **OAuth** (MCP servers, Google Drive) uses sign-in links as in Agent Settings: no key exists to type.
+2. **OAuth** (MCP servers, Composio apps: `manage.py connect-app googledrive`) uses sign-in links as in Agent Settings: no key exists to type.
 3. **Keys pasted anyway** (`agent_manage.redact`: OpenAI/Anthropic `sk-…`, GitHub, Slack, Airtable PAT, Supabase, Google `AIza…`,
    AWS, Telegram bot tokens, JWTs, Palverse tokens, private keys, `password: …`/`api key = …`) are replaced by `[secret removed]` in
    `staff_wiring.hook` before the message is logged, stored or given to the agent; the bot deletes the Telegram message (private

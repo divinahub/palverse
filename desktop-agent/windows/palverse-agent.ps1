@@ -1,6 +1,6 @@
 <#
 Palverse Agent for Windows, command-line version (no window, no tray icon; the app is Palverse-Agent-win-*.exe).
-Installs for the current Windows user only and needs no administrator. It has its own pairing, so it can run beside the app. Windows PowerShell 5.1 or later.
+Installs for the current Windows user only and needs no administrator. It can run beside the app on a different Palverse server. Windows PowerShell 5.1 or later.
 
   powershell -ExecutionPolicy Bypass -File palverse-agent.ps1        install, ask for the pairing code, and start
   powershell -ExecutionPolicy Bypass -File palverse-agent.ps1 install -Code ABCD2345

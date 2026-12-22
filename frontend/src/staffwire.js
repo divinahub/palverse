@@ -171,13 +171,12 @@ function brainBox() {  // pick, edit, add, and (⋯) share, detach, delete a bra
 // Connections: the accounts each tool works through (api-py/tool_accounts.py). Customer workspaces connect their own;
 // Palverse's own workspaces fall back to Palverse's accounts.
 const CONN_TAG = {connected: ['on', 'Connected'], not_connected: ['off', 'Not connected'], palverse: ['', 'Palverse'], free: ['', 'Free'], soon: ['', 'Coming soon']};
-const CONN_TOOLS = [['drive', '📁 Google Drive'], ['airtable', '🗂️ Airtable'], ['supabase', '⚡ Supabase'], ['email', '📧 Email'], ['buffer', '📣 Buffer'], ['composio', '🧩 Composio'], ['images', '🖼️ Images'], ['video-maker', '🎬 Video Maker'], ['speech', '🔊 Speech'], ['remote-chrome', '🌐 Chrome']];
+const CONN_TOOLS = [['airtable', '🗂️ Airtable'], ['supabase', '⚡ Supabase'], ['email', '📧 Email'], ['buffer', '📣 Buffer'], ['composio', '🧩 Composio'], ['images', '🖼️ Images'], ['video-maker', '🎬 Video Maker'], ['speech', '🔊 Speech'], ['remote-chrome', '🌐 Chrome']];
 const connTag = c => { const [cls, txt] = CONN_TAG[c.state] || ['', c.state]; return `<span class="tag ${cls}" title="${esc(c.detail)}">${txt}</span>`; };
-function toolStatus(id) {  // right side of a row in the Tools list: its state, and icon buttons (Connect; Watch for a connected Drive)
+function toolStatus(id) {  // right side of a row in the Tools list: its state, and an icon button (Connect)
   const c = st.conn?.tools?.[id]; if (!c) return '';
   const dis = st.busy ? ' disabled' : '';
-  const btns = ((c.state === 'not_connected' || c.state === 'free') && c.connect !== false ? `<button class="ico" data-conn-go="${esc(id)}"${dis}><span>🔌</span><small>Connect</small></button>` : '')
-    + (id === 'drive' && c.state === 'connected' ? `<button class="ico" data-watch-pop${dis} title="Watch Google Sheets for changes"><span>👁</span><small>Watch</small></button>` : '');
+  const btns = ((c.state === 'not_connected' || c.state === 'free') && c.connect !== false ? `<button class="ico" data-conn-go="${esc(id)}"${dis}><span>🔌</span><small>Connect</small></button>` : '');
   const badge = c.connect === false ? '' : connTag(c);  // nothing to connect (Chrome): no badge
   return badge || btns ? `<div class="tstat">${badge}${btns}</div>` : '';  // badge on top, its buttons under it, right-aligned
 }
@@ -216,14 +215,6 @@ function mailForm() {
 function connForm(id) {
   const keyForm = (label, help) => `<label><small>${label}</small><input name="key" type="password" autocomplete="off" required></label><small class="muted" style="display:block">${help}</small>
     <div class="row" style="margin-top:8px"><button class="ok"${st.busy ? ' disabled' : ''}>Connect</button><button type="button" data-conn-cancel>Cancel</button></div>`;
-  const driveForm = () => {
-    const c = st.conn.tools.drive || {};
-    return `<p style="margin:0 0 8px">Sign in with the Google account whose Drive, Docs and Sheets the agents in this workspace should use.</p>
-      ${c.signin === false ? '<p class="muted">Google sign-in is not set up on this server yet.</p><div class="row"><button type="button" data-conn-cancel>Close</button></div>'
-        : `<div class="row"><button type="button" class="ok" data-drive-oauth${st.busy ? ' disabled' : ''}>Sign in with Google</button><button type="button" data-conn-cancel>Cancel</button></div>`}
-      <small class="muted" style="display:block;margin-top:8px">Palverse's Google access is in its test phase: only Google accounts Palverse added as testers can sign in.
-      Google shows “Google hasn't verified this app”: choose Continue, and tick Drive, Docs and Sheets. Test sign-ins last 7 days; then Reconnect here.</small>`;
-  };
   const ok = `<div class="row" style="margin-top:8px"><button class="ok"${st.busy ? ' disabled' : ''}>Connect</button><button type="button" data-conn-cancel>Cancel</button></div>`;
   const airtableForm = () => `<label><small>Airtable personal access token</small><input name="key" type="password" autocomplete="off" placeholder="pat…" required></label>
     <small class="muted" style="display:block">Create one at <a href="https://airtable.com/create/tokens" target="_blank" rel="noopener">airtable.com/create/tokens</a> with the scopes
@@ -232,7 +223,7 @@ function connForm(id) {
     <label><small>API key</small><input name="key" type="password" autocomplete="off" placeholder="sb_secret_… or sb_publishable_…" required></label>
     <small class="muted" style="display:block">Supabase → Project Settings → API Keys. A <b>publishable</b> (anon) key follows your Row Level Security policies;
     a <b>secret</b> (service_role) key bypasses them and lets the agents change any table the API exposes.</small>${ok}`;
-  const body = id === 'drive' ? driveForm() : id === 'airtable' ? airtableForm() : id === 'supabase' ? supabaseForm() : id === 'email' ? mailForm() : id === 'composio' ? keyForm('Composio API key', 'In Composio: <a href="https://platform.composio.dev" target="_blank" rel="noopener">platform.composio.dev</a> → your project → Settings → API keys. The apps you connect are kept in your Composio project and shared by every agent here that has the Composio tool.')
+  const body = id === 'airtable' ? airtableForm() : id === 'supabase' ? supabaseForm() : id === 'email' ? mailForm() : id === 'composio' ? keyForm('Composio API key', 'In Composio: <a href="https://platform.composio.dev" target="_blank" rel="noopener">platform.composio.dev</a> → your project → Settings → API keys. The apps you connect are kept in your Composio project and shared by every agent here that has the Composio tool.')
     : id === 'buffer' ? keyForm('Buffer API key', 'In Buffer: Settings → API (<a href="https://publish.buffer.com/settings/api" target="_blank" rel="noopener">open</a>). Posts go out on the channels connected in that Buffer account.')
     : id === 'speech' ? `<label><small>ElevenLabs API key${st.conn.tools.speech?.elevenlabs ? ' (saved; paste to replace)' : ''}</small><input name="key" type="password" autocomplete="off"></label>
       <label><small>EverAI API key${st.conn.tools.speech?.everai ? ' (saved; paste to replace)' : ''}</small><input name="everai" type="password" autocomplete="off"></label>
@@ -249,22 +240,6 @@ function connPopup() {  // Connect, Change or Settings of one tool (from Tools o
   return `<dialog class="pool-dialog conn-dialog box" aria-label="${esc(title.replace(/<[^>]*>/g, ''))}">
     <div class="row"><button data-conn-cancel>← Back</button><b class="ttl grow">${title}</b>${c ? connTag(c) : ''}</div>
     ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}${c ? `<small class="muted" style="display:block;margin-top:6px">${esc(c.detail)}</small>` : ''}${part === 'settings' ? mailSettingsForm(c) : connForm(id)}</dialog>`;
-}
-const LOG_TAG = {done: 'on', waiting: '', rejected: 'off', failed: 'bad', running: ''};
-const LOG_TXT = {done: 'Done', waiting: 'Waiting for Approve', rejected: 'Rejected', failed: 'Failed', running: 'Applying'};
-function sheetLogPopup() {  // Connections → Google Drive → Changes: what the agents changed in Sheets (90 days)
-  if (!st.sheetLog) return '';
-  const t = ms => ms ? new Date(ms).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
-  const rows = st.sheetLog.map(c => `<div class="auto"><div class="row"><b class="grow"><a href="${esc(c.url || '#')}" target="_blank" rel="noopener">📊 ${esc(c.name || c.file)}</a></b>
-      <span class="tag ${LOG_TAG[c.status] ?? ''}">${esc(LOG_TXT[c.status] || c.status)}</span></div>
-      <small class="muted" style="display:block">${esc(t(c.ts))} · ${esc(c.agent)}${c.by ? ' for ' + esc(c.by) : ''}${c.approver ? ' · approved by ' + esc(c.approver) : ''}</small>
-      ${c.summary ? `<small style="display:block;margin-top:4px">${esc(c.summary)}</small>` : ''}
-      <small class="muted" style="display:block;margin-top:4px">${(c.what || []).slice(0, 8).map(esc).join('<br>')}${(c.what || []).length > 8 ? `<br>… and ${c.what.length - 8} more` : ''}</small>
-      ${c.error ? `<small class="error" style="display:block">${esc(c.error)}</small>` : ''}</div>`).join('');
-  return `<dialog class="pool-dialog conn-dialog box" aria-label="Sheet changes" style="width:min(680px,calc(100% - 32px))">
-    <div class="row"><button data-back data-sheet-log-close>← Back</button><b class="ttl grow">📊 Sheet changes</b></div>
-    <div class="box"><small class="muted" style="display:block">What the agents changed in Google Sheets, newest first (kept 90 days). Changes that delete or overwrite data run only after an owner or admin taps Approve in the chat. To undo one: open the file → File → Version history.</small>
-    ${rows || '<p class="muted">No changes yet.</p>'}</div></dialog>`;
 }
 function cmpPopup() {  // Connections → Composio → Apps: the workspace's connected apps, and connecting another one (a Composio sign-in link)
   const c = st.cmp; if (!c) return '';
@@ -377,12 +352,11 @@ function aiKeysBox() {
 function connectionsBox() {
   if (!st.wire?.brain || !('tools' in (st.meta || {}))) return aiKeysBox();
   if (!st.conn) return '<div class="box"><p class="muted">Loading…</p></div>';
-  const gone = window.PV_EDITION === 'self' ? ['drive', 'images', 'video-maker', 'speech', 'remote-chrome'] : [];  // not in the self-hosted edition
+  const gone = window.PV_EDITION === 'self' ? ['images', 'video-maker', 'speech', 'remote-chrome'] : [];  // not in the self-hosted edition
   const rows = CONN_TOOLS.filter(([id]) => st.conn.tools[id] && !gone.includes(id)).map(([id, label]) => {
     const c = st.conn.tools[id], own = c.state === 'connected', canOn = c.state !== 'soon' && c.connect !== false && !(id === 'email' && c.state === 'palverse');  // connect:false = nothing to connect (Chrome)
     const btns = st.confirm === 'conn:' + id ? `<button class="bad" data-conn-off-yes="${esc(id)}">Disconnect</button><button data-confirm-no>Keep</button>`
       : (c.settings ? `<button data-conn-open="${esc(id)}:settings">Settings</button>` : '')
-        + (id === 'drive' && own ? `<button data-sheet-log>Changes</button>` : '')
         + (id === 'composio' && own ? `<button data-cmp-open>Apps</button>` : '')
         + (own ? `<button data-conn-open="${esc(id)}">Change</button><button data-conn-off="${esc(id)}">Disconnect</button>` : canOn ? `<button class="ok" data-conn-open="${esc(id)}">Connect</button>` : '');
     return `<div class="conn"><div class="row"><b class="grow">${label}</b>${connTag(c)}${btns}</div>
@@ -805,48 +779,6 @@ function hookPopup() {  // one webhook: its URL, who is told, who handles it, it
       <div class="box"><span class="sec" style="margin-top:0">Events</span><small class="muted" style="display:block">Every call, kept 30 days.</small>${evs}</div></dialog>`;
   }
 }
-// Google Sheet watches (Tools → Google Drive → 👁 Watch; api-py/sheet_watch.py): Palverse checks a sheet and records each change
-function watchPopup() {
-  if (!st.watchPop) return '';
-  const dis = st.busy ? ' disabled' : '', t = ms => ms ? new Date(ms).toLocaleString([], {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}) : '—';
-  const every = [1, 2, 5, 10, 15, 30, 60], me = (st.watchAgents || []).find(a => a.id === st.staff)?.name || 'This agent';
-  const how = w => w.handler ? '⚡ ' + esc(me) + ' acts on each change' : '🔔 ' + esc(me) + ' posts a note for each change';
-  const howBox = (cur, ph) => `<label style="margin-top:6px"><small>How should ${esc(me)} handle each change? (empty: just post a short note in its chat)</small>
-        <textarea name="hdPrompt" rows="2" maxlength="2000" placeholder="${esc(ph)}"${dis}>${esc(cur || '')}</textarea></label>`;
-  const PH = 'e.g. Tell me in one sentence what changed and who changed it. If a row turns "paid", thank the customer by email.';
-  const head = `<div class="row"><button data-back data-conn-cancel>← Back</button><b class="ttl grow">${st.watchOpen && st.watchDetail ? '📊 ' + esc(st.watchDetail.watch.watch?.name || st.watchDetail.watch.name) : '👁 Google Sheet watches'}</b></div>
-    ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}${st.note ? `<p class="note">${esc(st.note)}</p>` : ''}`;
-  let body;
-  if (st.watchOpen && st.watchDetail) {  // one watch: what it watches, how this agent handles each change, its changes
-    const w = st.watchDetail.watch, x = w.watch || {}, hd = w.handler;
-    const evs = (st.watchDetail.events || []).map(e => { let d = {}; try { d = JSON.parse(e.preview && e.preview.length < 200 ? e.preview : '{}'); } catch (err) {}
-      return `<tr><td style="white-space:nowrap">${esc(t(e.ts))}</td><td><span class="tag ${EV_TAG[e.status] ?? ''}">${esc(e.status)}</span></td><td class="grow"><small>${esc(e.detail || e.preview || '')}</small></td>
-        <td><button data-watch-ev="${esc(e.id)}">${st.hookEvent?.id === e.id ? 'Hide' : 'Changes'}</button></td></tr>${st.hookEvent?.id === e.id ? `<tr><td colspan="4"><pre>${esc(st.hookEvent.body)}</pre></td></tr>` : ''}`; }).join('');
-    body = `<div class="box"><p style="margin:0"><a href="${esc(x.url || '#')}" target="_blank" rel="noopener"><b>${esc(x.name || w.name)}</b></a> · ${esc(x.range || '')} · every ${x.every_min} min</p>
-      <small class="muted" style="display:block">Checked ${esc(t(x.checked_at))} · last change ${esc(t(x.changed_at))} · ${how(w)}</small>${x.error ? `<p class="error">${esc(x.error)}</p>` : ''}
-      <form data-watch-how="${esc(w.id)}">${howBox(hd?.prompt, PH)}<button class="ok" style="margin-top:6px"${dis}>Save</button>${hd?.last_status ? `<small class="muted" style="margin-left:8px">Last run: ${esc(hd.last_status)}</small>` : ''}</form>
-      <div class="row" style="margin-top:8px">${st.confirm === 'watch:' + w.id ? `<button class="bad" data-watch-del-yes="${esc(w.id)}"${dis}>Stop and delete</button><button data-confirm-no>Keep</button>` : `<button data-watch-del="${esc(w.id)}"${dis}>Stop watching</button>`}</div></div>
-      <div class="box"><span class="sec" style="margin-top:0">Changes</span><table class="hist">${evs || '<tr><td><small>No changes yet. The first check keeps a copy; edits after that show here.</small></td></tr>'}</table></div>`;
-  } else {
-    const rows = (st.watches || []).map(w => { const x = w.watch || {};
-      return `<button class="chat" data-watch-open="${esc(w.id)}" style="width:100%;text-align:left;display:flex"${dis}><span class="grow"><b>📊 ${esc(x.name || w.name)}</b> <small class="muted">${esc(x.range || '')}</small><br>
-        <small class="muted">every ${x.every_min} min · ${w.events} change${w.events === 1 ? '' : 's'} · last ${esc(t(x.changed_at))} · ${w.handler ? '⚡ acts' : '🔔 note'}</small></span>${x.error ? '<span class="tag bad">Error</span>' : '<span class="tag on">On</span>'}</button>`; }).join('');
-    const found = (st.sheetFound || []).map(f => `<button type="button" class="chat" data-sheet-pick="${esc(f.id)}" style="width:100%;text-align:left"><span class="grow">📊 ${esc(f.name)}</span><small class="muted">${esc(t(Date.parse(f.modified)))}</small></button>`).join('');
-    body = `<div class="box"><small class="muted" style="display:block">Palverse checks a sheet in the connected Google Drive and records each change (cells old → new, rows added or removed, who changed it). ${esc(me)} handles each change the way you tell it.</small>
-      ${rows || '<p class="muted">No sheets watched yet.</p>'}</div>
-      <div class="box"><span class="sec" style="margin-top:0">Watch a sheet</span>
-      <form data-sheet-find class="row"><input class="grow" name="sheetQ" placeholder="Find a sheet by name" style="width:auto"><button${dis}>Find</button></form>${found}
-      <form data-watch-add style="margin-top:6px">
-        <label><small>Sheet link or id</small><input name="sheet" value="${esc(st.sheetPick || '')}" placeholder="https://docs.google.com/spreadsheets/d/…" required></label>
-        <div class="row"><label class="grow" style="margin:0"><small>Tab or range (empty: the first tab)</small><input name="range" placeholder="Sheet1 or Sheet1!A1:F200"></label>
-        <label style="margin:0"><small>Check every</small><select name="every" style="width:auto">${every.map(m => `<option value="${m}"${m === 2 ? ' selected' : ''}>${m} min</option>`).join('')}</select></label></div>
-        ${howBox('', PH)}
-        <button class="ok" style="margin-top:8px"${dis}>Start watching</button></form></div>`;
-  }
-  return `<dialog class="pool-dialog conn-dialog box" aria-label="${st.watchOpen ? 'Sheet watch' : 'Google Sheet watches'}" style="width:min(640px,calc(100% - 32px))">${head}${body}</dialog>`;
-}
-async function loadWatches() { const r = await api('GET', P() + '/watches'); st.watches = r.watches; st.watchAgents = r.agents; }
-async function loadWatch(id) { st.watchDetail = await api('GET', P() + '/watches/' + encodeURIComponent(id)); st.watchOpen = id; }
 async function loadHooks() { const r = await api('GET', P() + '/webhooks'); st.hooks = r.webhooks; st.hookAgents = r.agents; }
 async function loadHook(id) { st.hookDetail = await api('GET', P() + '/webhooks/' + encodeURIComponent(id)); st.hookOpen = id; }
 // Computers (api-py/devices.py)
@@ -1203,7 +1135,7 @@ function render() {
   root.classList.toggle('cws', !!st.compWs);  // ☰ menu → Computers: only its popup shows
   root.innerHTML = `<div class="window"><div class="head">${title}${w && (w.channel || w.brain) ? (w.enabled ? headBtn('data-enabled', 'pause', 'Pause', 'Stop this agent from answering until you resume it') : headBtn('data-enabled', 'resume', 'Resume', 'Let this agent answer again')) : ''}<button data-x aria-label="Close">✕</button></div>
     ${staffPicker()}${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}${st.note ? `<p class="note">${esc(st.note)}</p>` : ''}
-    ${!st.wire ? (st.meta && !(st.meta.staff || []).length ? '<p class="muted">This workspace has no agents yet. Add one with ＋ AI Agent, or switch to the workspace that has your team (top-left menu).</p>' : '<p class="muted">Loading…</p>') : `<div class="grid"><div>${channelBox()}${agentOptions()}</div><div>${brainBox()}${sectionButtons()}</div></div>`}</div>${sectionDialog()}${agentDelDialog()}${cmpPopup()}${autoHistPopup()}${autoEditPopup()}${hookPopup()}${instrViewPopup()}${mcpPopup()}${sheetLogPopup()}${connPopup()}${poolPopup()}${watchPopup()}`;
+    ${!st.wire ? (st.meta && !(st.meta.staff || []).length ? '<p class="muted">This workspace has no agents yet. Add one with ＋ AI Agent, or switch to the workspace that has your team (top-left menu).</p>' : '<p class="muted">Loading…</p>') : `<div class="grid"><div>${channelBox()}${agentOptions()}</div><div>${brainBox()}${sectionButtons()}</div></div>`}</div>${sectionDialog()}${agentDelDialog()}${cmpPopup()}${autoHistPopup()}${autoEditPopup()}${hookPopup()}${instrViewPopup()}${mcpPopup()}${connPopup()}${poolPopup()}`;
   const brainSelect = root.querySelector('[name="brainId"]');
   if (brainSelect) brainSelect.value = w?.brain?.id || '';
   const secDialog = root.querySelector('.sec-dialog');
@@ -1316,7 +1248,7 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
       if (d.swBack !== undefined) {
         if (st.compWs) return close();  // opened from the menu: Back leaves
         const fromComputers = st.section === 'computers', fromInstr = st.section === 'instructions';
-        st.sheetLog = null; st.hookOpen = st.hookUrl = ''; st.hookDetail = st.hookEvent = null;
+        st.hookOpen = st.hookUrl = ''; st.hookDetail = st.hookEvent = null;
         st.section = st.confirm = st.error = st.note = st.connOpen = ''; st.toolsDraft = st.mcpDraft = st.appsDraft = st.connectDraft = null;
         if (fromInstr) { st.section = 'workspace'; st.instrView = null; return act(loadTab); }  // it was opened from AGENT.md there
         return fromComputers ? act(load) : render();
@@ -1343,15 +1275,6 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
       if (d.hookRot) { st.confirm = 'hookrot:' + d.hookRot; return render(); }
       if (d.hookRotYes) return act(async () => { await api('PUT', H(d.hookRotYes), {rotate: true}); st.confirm = ''; await loadHook(d.hookRotYes); },
         'New URL made: the old one no longer works. Put the new one in the service that calls it.');
-      if (d.sheetPick) { st.sheetPick = 'https://docs.google.com/spreadsheets/d/' + d.sheetPick; st.sheetFound = null; return render(); }
-      if (d.watchPop !== undefined) { st.watchPop = true; st.watchOpen = ''; st.watchDetail = st.hookEvent = st.sheetFound = null; st.sheetPick = st.error = st.note = ''; return act(loadWatches); }
-      if (d.watchOpen) return act(async () => { st.hookEvent = null; await loadWatch(d.watchOpen); });
-      if (d.watchEv) {
-        if (st.hookEvent?.id === d.watchEv) { st.hookEvent = null; return render(); }
-        return act(async () => { st.hookEvent = (await api('GET', P() + '/webhooks/' + encodeURIComponent(st.watchOpen) + '/events/' + encodeURIComponent(d.watchEv))).event; });
-      }
-      if (d.watchDel) { st.confirm = 'watch:' + d.watchDel; return render(); }
-      if (d.watchDelYes) return act(async () => { await api('DELETE', P() + '/watches/' + encodeURIComponent(d.watchDelYes)); st.confirm = st.watchOpen = ''; st.watchDetail = null; await loadWatches(); }, 'Stopped watching the sheet.');
       if (d.hookHdOff) return act(async () => { await api('DELETE', H(d.hookHdOff) + '/handler'); await loadHook(d.hookHdOff); }, 'Handler removed.');
       const CP = id => CPATH() + '/computers/' + encodeURIComponent(id), reloadComps = async () => { st.comps = await api('GET', CPATH() + '/computers'); };
       if (d.compShot) return compAction(d.compShot, 'screenshot');
@@ -1419,14 +1342,8 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
         st.poolPanel = st.offerAssign = ''; st.meta = await api('GET');
       }, `${staffLabel()} now uses this brain.`);
       if (d.connGo) { st.connPop = d.connGo; st.error = st.note = st.confirm = ''; render(); return st.conn ? undefined : act(loadConn); }
-      if (d.sheetLog !== undefined) return act(async () => { st.sheetLog = (await api('GET', P() + '/sheet-changes')).changes; });
-      if (d.sheetLogClose !== undefined) { st.sheetLog = null; return render(); }
       if (d.connOpen) { st.connPop = d.connOpen; st.confirm = st.error = st.note = ''; return render(); }  // its own popup over the list
       if (d.connCancel !== undefined && st.autoEdit) { st.autoEdit = null; st.error = ''; return act(loadTab); }  // back to the Automations list
-      if (d.connCancel !== undefined && st.watchPop) {  // the watch popup: a watch -> the list -> closed
-        if (st.watchOpen) { st.watchOpen = st.confirm = ''; st.watchDetail = st.hookEvent = null; return act(loadWatches); }
-        st.watchPop = false; st.error = st.note = ''; return render();
-      }
       if (d.connCancel !== undefined) { st.connOpen = st.connPop = st.error = ''; return render(); }
       if (d.connOff) { const app = (st.ctr?.groups || []).flatMap(g => g.apps).find(a => a.builtin === d.connOff), nm = d.connOff === 'composio' ? 'the Composio API key' : (app?.name || d.connOff);
         st.ask = { kind: 'conn', id: d.connOff, title: `Disconnect ${nm}?`, text: d.connOff === 'composio' ? 'Your agents lose the apps that come through the API key (Sign in with Composio is not affected). You can add a key again later.' : `Your agents can no longer use ${nm} until you connect it again.`, yes: 'Disconnect' }; return render(); }
@@ -1461,7 +1378,6 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
         const f = b.closest('form');
         return act(async () => { signIn((await api('POST', P() + '/connections/email/oauth', {provider: d.mailOauth, name: f.elements.name.value, send_mode: f.elements.send_mode.value})).authorize_url); });
       }
-      if (d.driveOauth !== undefined) return act(async () => { signIn((await api('POST', P() + '/connections/drive/oauth', {})).authorize_url); });
       if (d.llmAdd !== undefined) { st.poolPanel = 'addllm'; st.llmProv = d.llmAdd || ''; st.error = st.note = ''; return render(); }  // Connectors → AI: that provider
       if (d.llmDel) { st.confirm = 'llm:' + d.llmDel; return render(); }
       if (d.llmDelYes) return act(async () => { const r = await api('DELETE', '/_/llm/' + encodeURIComponent(d.llmDelYes)); st.meta.llm = r.keys; if (st.conn) st.conn.llm = r.keys; st.confirm = ''; }, 'AI key deleted.');
@@ -1569,7 +1485,17 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
       if (n === 'agentApp') {  // its Composio apps: the same as agentTool, for the apps shown
         const shown = [...root.querySelectorAll('[name="agentApp"]')].map(f => f.value);
         st.appsDraft = [...(st.appsDraft || appsSaved()).filter(id => !shown.includes(id)), ...[...root.querySelectorAll('[name="agentApp"]:checked')].map(f => f.value)];
-        st.note = ''; return render();
+        st.note = '';
+        const app = e.target.checked && (st.ctr?.groups || []).flatMap(g => g.apps).find(a => a.slug === value);
+        if (app && app.status !== 'ACTIVE' && st.ctr?.composio) {  // ticked but not connected: its sign-in opens by itself; saved for this agent once connected (autoPick)
+          (st.picks ||= new Set()).add(value);
+          const tab = window.open('', '_blank');  // opened now (the tick), filled when Composio answers: popup blockers allow it
+          return act(async () => {
+            try { const r = await api('POST', P() + '/connections/composio/link', {toolkit: value}); if (tab) tab.location = r.url; else signIn(r.url); }
+            catch (e) { if (tab) tab.close(); throw e; }
+          }, `${app.name} is not connected yet: sign in in the new tab. It is saved for ${staffLabel()} once connected.`);
+        }
+        return render();
       }
       if (n === 'agentTool') {  // ticks of the tools shown; those a group filter hides keep their state
         const shown = [...root.querySelectorAll('[name="agentTool"]')].map(f => f.value);
@@ -1586,24 +1512,10 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
     });
     root.addEventListener('submit', e => {
       e.preventDefault(); const f = e.target;
-      if (f.matches('[data-sheet-find]')) {
-        const q = f.elements.sheetQ.value.trim();
-        return act(async () => { st.sheetFound = (await api('POST', P() + '/webhooks/sheets', {q})).sheets; if (!st.sheetFound.length) st.note = 'No sheet found with that name.'; });
-      }
-      if (f.matches('[data-watch-add]')) {
-        const e = f.elements, body = {sheet: e.sheet.value.trim(), range: e.range.value.trim(), every_min: +e.every.value, prompt: e.hdPrompt.value.trim()};  // read before act() re-renders
-        return act(async () => { const r = await api('POST', P() + '/watches', body); st.sheetFound = null; st.sheetPick = ''; await loadWatches(); await loadWatch(r.watch.id); },
-          'Watching the sheet. The first check keeps a copy; each change after that shows here.');
-      }
       if (f.matches('[data-auto-save]')) {
         autoGrab(f); const d = st.autoEdit, body = autoBody(d);  // read before act() re-renders
         if (typeof body === 'string') { st.error = body; return render(); }
         return act(async () => { await api('PUT', P() + '/automations/' + encodeURIComponent(d.id), body); st.autoEdit = null; await loadTab(); }, 'Automation saved.');
-      }
-      if (f.matches('[data-watch-how]')) {
-        const id = f.dataset.watchHow, prompt = f.elements.hdPrompt.value.trim();  // read before act() re-renders
-        return act(async () => { await api('PUT', P() + '/watches/' + encodeURIComponent(id), {prompt}); await loadWatch(id); },
-          prompt ? 'Saved: the agent acts on the next change as you wrote.' : 'Saved: the agent posts a short note for each change.');
       }
       if (f.matches('[data-hook-handler]')) {
         const id = f.dataset.hookHandler, agent = f.elements.hdAgent.value, prompt = f.elements.hdPrompt.value.trim();  // read before act() re-renders
@@ -1708,7 +1620,7 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
       });
     });
     const back = () => { if (root.style.display !== 'none' && !st.busy) { if (st.section === 'mcp') act(loadMcp); if ((st.section === 'connectors' || st.section === 'tools') && !st.connPop) act(loadConnectors); if (st.section === 'connections' || st.connPop) act(async () => { const open = st.connPop || st.connOpen; await loadConn(); st.meta = await api('GET'); /* the Tools list too: a newly connected tool can be ticked */ if (open && st.conn.tools[open]?.state === 'connected') st.connOpen = st.connPop = ''; }); } };  // after an OAuth sign-in in another tab
-    addEventListener('storage', e => { if (['pv-mcp-auth', 'pv-mail-auth', 'pv-drive-auth'].includes(e.key)) back(); });
+    addEventListener('storage', e => { if (['pv-mcp-auth', 'pv-mail-auth'].includes(e.key)) back(); });
     addEventListener('focus', back);
     addEventListener('keydown', e => { if (e.key === 'Escape' && !document.querySelector('#pv-desktop') && root.style.display !== 'none') { e.preventDefault(); e.stopImmediatePropagation(); if (st.ws?.edit) { root.querySelector('[data-ws-edit-close]')?.click(); return; } const menu = root.querySelector('.bmenu[open]'); if (menu) { menu.open = false; menu.querySelector('summary').focus(); } else if (st.poolPanel) root.querySelector('[data-pool-close]')?.click(); else if ([...root.querySelectorAll('.conn-dialog')].length) [...root.querySelectorAll('.conn-dialog')].pop().querySelector(popupDismiss)?.click(); else if (st.section) root.querySelector('[data-sw-back]')?.click(); else close(); } }, true);
   }
@@ -1725,7 +1637,7 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
   if (session !== wiringSession) return;
   clearInterval(tick); tick = setInterval(async () => {  // keep linked chats / busy state fresh while open
     if (!root || root.style.display === 'none' || st.busy || !st.staff) return;
-    if (st.poolPanel || st.connPop || st.watchPop || st.autoEdit || st.section === 'workspace' || root.querySelector('.bmenu[open]')) return;
+    if (st.poolPanel || st.connPop || st.autoEdit || st.section === 'workspace' || root.querySelector('.bmenu[open]')) return;
     if (st.section === 'computers') { try { await refreshComputers(); } catch (e) {} return; }
     if (st.section === 'webhooks' && st.hookOpen && !st.confirm && !st.hookEvent) try {  // new calls show up while the events are open
       const d = await api('GET', P() + '/webhooks/' + encodeURIComponent(st.hookOpen));

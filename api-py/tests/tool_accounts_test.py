@@ -29,7 +29,7 @@ class ToolAccountsTest(unittest.IsolatedAsyncioTestCase):
         A = app()
         own = await TA.status(A, 'acme', 'alex', True)
         self.assertEqual({k: v['state'] for k, v in own.items()},
-                         {'buffer': 'not_connected', 'email': 'not_connected', 'drive': 'not_connected', 'airtable': 'not_connected', 'supabase': 'not_connected', 'composio': 'not_connected', 'remote-chrome': 'free'})
+                         {'buffer': 'not_connected', 'email': 'not_connected', 'airtable': 'not_connected', 'supabase': 'not_connected', 'composio': 'not_connected', 'remote-chrome': 'free'})
         ours = await TA.status(A, 'palverse', 'alex', False)
         self.assertEqual(ours['buffer']['state'], 'palverse'); self.assertEqual(ours['remote-chrome']['state'], 'free')  # Palverse runs it for every workspace: nothing to connect
 

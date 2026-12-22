@@ -43,7 +43,7 @@ SESSIONS = {}              # agent name -> session end (time.time())
 
 
 def conf_dir():
-    own = Path(__file__).resolve().with_name('config')  # made by windows/palverse-agent.ps1: its own pairing, so it runs beside the app
+    own = Path(__file__).resolve().with_name('config')  # made by windows/palverse-agent.ps1: its own pairing, can use a different server from the app
     if own.is_dir(): return own
     if MAC: return Path.home() / 'Library' / 'Application Support' / 'Palverse Agent'
     if os.name == 'nt': return Path(os.environ.get('APPDATA', Path.home())) / 'Palverse Agent'
@@ -472,7 +472,6 @@ def mouse_at():
 def can_control():
     g, _ = cg()
     if not g.CGPreflightPostEventAccess():
-        g.CGRequestPostEventAccess()  # shows macOS's own prompt the first time
         raise PermissionError(f'macOS does not allow {listed_as()} to use the mouse and keyboard yet: the person must switch on '
                               f'“{listed_as()}” in System Settings → Privacy & Security → Accessibility (if it is on, remove it with − '
                               f'and add it again), then quit and reopen {listed_as()}; then ask again')
@@ -1100,6 +1099,8 @@ def do(c, job):
     if k == 'info':
         return {'os': platform.platform(), 'host': socket.gethostname(), 'user': getpass.getuser(), 'folders': [str(r) for r in roots(c)],
                 'mode': c.get('mode', 'ask'), 'version': VERSION}
+    if MAC and k in CONTROL and c.get('remote_control') is not True:
+        raise PermissionError(REMOTE_DISABLED)
     if WIN and k in CONTROL:
         return win_desktop(k, a)
     if k == 'run':
@@ -1136,6 +1137,8 @@ def do(c, job):
         return {'path': str(f), 'size': len(data)}
     if k == 'screenshot':
         if not MAC: raise NotImplementedError('screenshots work on macOS and Windows')
+        if not permissions().get('screen'):
+            raise PermissionError('Allow Screen Recording in Settings → Remote Control before taking a screenshot.')
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / 'screen.png'
             if os.environ.get('PALVERSE_OVERLAY_CHANNEL'): overlay('capture'); time.sleep(0.25)  # the app hides the overlay for the picture
@@ -1530,6 +1533,9 @@ def post_result(c, job_id, body):
     return call(c, 'POST', f'/api/device/jobs/{job_id}', body, timeout=120)
 
 
+REMOTE_DISABLED = 'Remote Control is off on this Mac. Enable it in Palverse Agent → Settings → Remote Control.'
+
+
 def handle(c, job, *, service='desktop'):
     who, what = job.get('staff_name') or 'agent', job.get('summary') or job['kind']
     say(f'{who}: {what}')
@@ -1542,6 +1548,8 @@ def handle(c, job, *, service='desktop'):
             error = 'the operator must enable mode auto on this service'
     elif job['kind'] != 'info' and STATE.get('stopped_until', 0) > time.time():
         error = 'the person pressed Stop on the computer: stop working there now and ask them in the chat before you use it again'
+    elif MAC and job['kind'] in CONTROL and c.get('remote_control') is not True:
+        error = REMOTE_DISABLED
     elif job['kind'] == 'local_brain':
         pass  # Adding a Brain explicitly enables unattended turns for the paired workspace.
     elif job['kind'] == 'viewer_video':
@@ -1557,6 +1565,8 @@ def handle(c, job, *, service='desktop'):
             error = 'the operator must enable mode auto on this service'
         else:
             c = current
+    if not error and MAC and job['kind'] in CONTROL and c.get('remote_control') is not True:
+        error = REMOTE_DISABLED
     if not error and job['kind'] == 'local_chrome' and not c.get('local_chrome'):
         error = 'Local Remote Chrome is disabled on this computer.'
     if error:
@@ -1652,6 +1662,7 @@ def pair(code, name=None, server=None):
     if c.get('device') != d['device']['id']:
         c.pop('local_brains', None)
         c.pop('local_chrome', None)
+    c.pop('remote_control', None)  # Consent belongs to this pairing.
     c.update(token=d['token'], device=d['device']['id'], name=d['device']['name'], mode=c.get('mode', 'ask'))
     c.setdefault('folders', [str(Path.home() / 'Palverse')]); save(c)
     Path(c['folders'][0]).expanduser().mkdir(parents=True, exist_ok=True)
@@ -1680,6 +1691,10 @@ def worker(*, service='desktop'):
         reap_local_browsers(c)
         end_shells()
         if not c.get('token'): STATE['status'] = 'not paired'; time.sleep(2); continue
+        if _SERVER is not None and not claim_server(server_key(c)):
+            STATE.update(status='duplicate', error='Another agent is running for ' + server_key(c))
+            time.sleep(2)
+            continue
         if STATE['paused']: STATE['status'] = 'paused'; time.sleep(2); continue
         try:
             advertised = local_capabilities(c, service)
@@ -1694,7 +1709,7 @@ def worker(*, service='desktop'):
             while not STATE['paused']:
                 c = load()
                 reap_local_browsers(c)
-                if not c.get('token') or c['token'] != paired_token or local_capabilities(c, service) != advertised:
+                if (_SERVER is not None and server_key(c) != _SERVER) or not c.get('token') or c['token'] != paired_token or local_capabilities(c, service) != advertised:
                     break
                 st, d = call(c, 'GET', '/api/device/next', timeout=40)
                 if st == 401: break
@@ -1797,7 +1812,8 @@ def ui_state():
     return {'version': VERSION, 'paired': bool(c.get('token')), 'name': c.get('name'), 'server': c.get('server') or DEFAULT_SERVER,
             'status': STATE['status'], 'error': STATE['error'], 'paused': STATE['paused'], 'mode': c.get('mode', 'ask'),
             'notify': c.get('notify') is not False, 'session_min': int(c.get('session_min') or SESSION_MIN), 'folders': [str(r) for r in roots(c)],
-            'service': service_installed(), 'as_service': AS_SERVICE, 'permissions': permissions(), 'python_app': '' if APP else str(python_app() or ''),
+            'service': service_installed(), 'as_service': AS_SERVICE, 'permissions': permissions() if c.get('remote_control') is True else {},
+            'remote_control': c.get('remote_control') is True if MAC else None, 'python_app': '' if APP else str(python_app() or ''),
             'listed_as': listed_as(), 'busy': STATE.get('busy', False),
             'diagnosis': STATE.get('diagnosis'), 'proxy': c.get('proxy') or '', 'system_proxy': os.environ.get('PALVERSE_SYSTEM_PROXY', ''),  # a job is running: the Windows app does not update now
             **local_capabilities(c, 'desktop'), 'brain_login': STATE.get('brain_login', ''),
@@ -1910,7 +1926,7 @@ def ui_action(o):
         overlay('hide')
         return 'Every agent must ask again.'
     elif a == 'unpair':
-        c.pop('token', None); c.pop('device', None); save(c)
+        c.pop('token', None); c.pop('device', None); c.pop('remote_control', None); save(c)
         SESSIONS.clear()
         overlay('hide')
         return 'Forgotten on this computer. Remove it in Palverse too.'
@@ -1919,15 +1935,30 @@ def ui_action(o):
         if not AS_SERVICE: threading.Timer(1.5, lambda: os._exit(0)).start()  # the service takes over from this window
         return 'Installed: it now starts at login and keeps running without a Terminal window.'
     elif a == 'service_off': service_remove(); return 'Removed from login items. Run it again with: python3 palverse_agent.py'
-    elif a == 'ask_permissions':
-        asked = request_permissions()
+    elif a == 'remote_control' and MAC:
+        enabled = o.get('enabled') is True
+        if enabled and not c.get('token'): raise ValueError('Pair this Mac first.')
+        if enabled == (c.get('remote_control') is True): return 'No change.'
+        c['remote_control'] = enabled
+        save(c)
+        SESSIONS.clear()
+        if not enabled:
+            overlay('hide')
+            return 'Remote Control is off.'
+        request_permissions()
+        return 'Remote Control is on. Review the permissions below.'
+    elif a == 'ask_permissions' and MAC:
+        if c.get('remote_control') is not True: raise ValueError(REMOTE_DISABLED)
+        which = o.get('which')
+        asked = request_permissions((which,) if which in ('accessibility', 'screen') else ('accessibility', 'screen'))
         return ('macOS asked for ' + ' and '.join(asked) + ': its list in System Settings now has this program; switch it on, then restart the agent.'
-                if asked else 'Both permissions are already allowed.')
+                if asked else 'Permission already allowed.')
     elif a == 'reveal_python':
         p = python_app()
         if not p: raise ValueError('Python.app not found: add the python3 program you run this with')
         subprocess.run(['open', '-R', str(p)]); return f'Shown in Finder: {p.name}. Drag it into the list in System Settings and switch it on.'
     elif a == 'permission' and o.get('which') in ('accessibility', 'screen'):
+        if c.get('remote_control') is not True: raise ValueError(REMOTE_DISABLED)
         pane = 'Privacy_Accessibility' if o['which'] == 'accessibility' else 'Privacy_ScreenCapture'
         subprocess.run(['open', f'x-apple.systempreferences:com.apple.preference.security?{pane}']); return 'Opened System Settings.'
     else: raise ValueError('unknown action')
@@ -1979,13 +2010,14 @@ ${sess?`<div class=row style="margin-top:8px"><span class=grow>Allowed now: ${se
 <p class=muted>Brains added here are available to the paired workspace. Finish provider sign-in using the command next to the Brain.</p>
 ${s.local_brains.map(b=>`<div class=row><span class=grow>${esc(b.name)}<br><code>python3 palverse_agent.py brain-login ${esc(b.id)}</code></span><button data-brain-remove="${esc(b.id)}">Remove</button></div>`).join('')}</div>
 <div class=box><h2>Folders agents may read and write</h2>${s.folders.map(f=>`<div class=row><code class=grow>${esc(f)}</code>${s.folders.length>1?`<button data-rm="${esc(f)}">Remove</button>`:''}</div>`).join('')}<div class=row style="margin-top:8px"><button data-a=add_folder>＋ Add a folder…</button></div></div>
-${Object.keys(s.permissions).length?`<div class=box><h2>macOS permissions</h2>${perm('accessibility','Accessibility (mouse and keyboard)')}${perm('screen','Screen Recording (screenshots)')}<p class=muted>macOS lists it as <b>${esc(s.listed_as)}</b>: press “Ask macOS to add it”, then switch <b>${esc(s.listed_as)}</b> on in System Settings and restart the agent.
+${typeof s.remote_control==='boolean'?`<div class=box><h2>Remote Control</h2><p>Allow screen capture, mouse and keyboard control, and opening apps on this Mac.</p><button id=remoteControl>${s.remote_control?'Disable':'Enable'} Remote Control</button></div>`:''}
+${s.remote_control && Object.keys(s.permissions).length?`<div class=box><h2>macOS permissions</h2>${perm('accessibility','Accessibility (mouse and keyboard)')}${perm('screen','Screen Recording (screenshots)')}<p class=muted>macOS lists it as <b>${esc(s.listed_as)}</b>: press “Ask macOS to add it”, then switch <b>${esc(s.listed_as)}</b> on in System Settings and restart the agent.
 ${s.listed_as==='Palverse Agent'?'':'Use <b>Palverse Agent.app</b> to see it listed as “Palverse Agent”.'}</p>
 <div class=row style="margin-top:6px"><button class=ok data-a=ask_permissions>Ask macOS to add it</button>${s.python_app?`<button data-a=reveal_python>Show Python in Finder</button><code class=grow>${esc(s.python_app)}</code>`:''}</div></div>`:''}
 <div class=box><h2>Start automatically</h2><div class=row><span class=grow>${s.service?'Runs as a login service: starts with your Mac, restarts if it stops, no Terminal window.':'Runs only while this program is open.'}</span>${s.service?'<button data-a=service_off>Turn off</button>':'<button class=ok data-a=service_on>Run as a service</button>'}</div></div>
 <div class=box><h2>Recent actions</h2><table>${s.log.map(x=>`<tr><td class=muted style="white-space:nowrap">${ago(x.t)}</td><td>${esc(x.who)}</td><td class=grow>${esc(x.what)}${x.error?` <span class=muted>— ${esc(x.error)}</span>`:''}</td><td><span class="tag ${x.status==='done'?'on':x.status==='denied'?'off':'err'}">${esc(x.status)}</span></td></tr>`).join('')||'<tr><td class=muted>Nothing yet.</td></tr>'}</table></div>
 <div class=box><div class=row><span class="grow muted">Forget the pairing on this computer (also remove it in Palverse).</span><button class=bad data-a=unpair>Unpair</button></div></div>`;
-wireDiag(s);document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>act({action:b.dataset.a}));document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>act({action:'remove_folder',path:b.dataset.rm}));
+wireDiag(s);const remote=document.getElementById('remoteControl');if(remote)remote.onclick=()=>act({action:'remote_control',enabled:!s.remote_control});document.querySelectorAll('[data-a]').forEach(b=>b.onclick=()=>act({action:b.dataset.a}));document.querySelectorAll('[data-rm]').forEach(b=>b.onclick=()=>act({action:'remove_folder',path:b.dataset.rm}));
 $('#local-chrome').onchange=e=>act({action:'local_chrome',enabled:e.target.checked});$('#notif').onchange=e=>act({action:'notifications',enabled:e.target.checked});
 $('#brain-add').onsubmit=e=>{e.preventDefault();const f=new FormData(e.target);act({action:'local_brain_add',type:f.get('type'),name:f.get('name')})};
 document.querySelectorAll('[data-brain-remove]').forEach(b=>b.onclick=()=>act({action:'local_brain_remove',id:b.dataset.brainRemove}));
@@ -2037,9 +2069,205 @@ def serve_ui():
     ui_url()
     try: srv = (_OwnPortServer if WIN else ThreadingHTTPServer)(('127.0.0.1', UI_PORT), UI)
     except OSError as e:
-        if not WIN: raise
+        import errno
+        if not WIN and e.errno != errno.EADDRINUSE: raise
         say(f'The settings page is off: port {UI_PORT} is in use ({e}).'); return
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return True
+
+
+# The config lock also protects older installations. This second lock spans
+# separate profiles and OS accounts on the same computer.
+_SERVER_LOCK = None
+_SERVER = None
+_OWNER = None
+
+
+def server_key(c):
+    from urllib.parse import urlsplit
+    u = urlsplit(c.get('server') or DEFAULT_SERVER)
+    host = (u.hostname or '').rstrip('.').lower().encode('idna').decode()
+    if not host or u.scheme not in ('http', 'https'): raise ValueError('Invalid Palverse server')
+    if ':' in host: host = '[' + host + ']'
+    port = u.port
+    suffix = '' if port is None or port == (443 if u.scheme == 'https' else 80) else ':' + str(port)
+    return u.scheme + '://' + host + suffix + u.path.rstrip('/')
+
+
+def instance_key(server):
+    return hashlib.sha256(server.encode()).hexdigest()
+
+
+def instance_dir():
+    # A stop request is private to the OS account, even for portable profiles.
+    root = Path(os.environ.get('LOCALAPPDATA', Path.home())) if WIN else Path.home()
+    return root / '.palverse-agent' / 'instances'
+
+
+def acquire_server(server):
+    if WIN:
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        create = kernel.CreateMutexW
+        create.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_wchar_p]
+        create.restype = ctypes.c_void_p
+        handle = create(None, False, 'Global\\Palverse.Agent.' + instance_key(server))
+        if not handle:
+            if ctypes.get_last_error() == 5: return None  # another account
+            raise ctypes.WinError(ctypes.get_last_error())
+        if ctypes.get_last_error() == 183:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+            return None
+        return handle
+    if sys.platform.startswith('linux'):
+        # systemd PrivateTmp isolates /tmp, but all users share the host network namespace.
+        import errno
+        guard = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            guard.bind('\0palverse-agent-' + instance_key(server))
+            return guard
+        except OSError as e:
+            guard.close()
+            if e.errno == errno.EADDRINUSE: return None
+            raise
+    import fcntl, stat
+    path = Path('/tmp') / ('palverse-agent-' + instance_key(server) + '.lock')
+    # Never write or unlink this shared inode. The OS releases the lock on exit.
+    fd = os.open(path, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode): raise RuntimeError('Invalid Palverse lock file')
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return fd
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def release_server(handle):
+    if WIN: ctypes.WinDLL('kernel32').CloseHandle(ctypes.c_void_p(handle))
+    elif isinstance(handle, socket.socket): handle.close()
+    else: os.close(handle)
+
+
+def owner_file(server):
+    return instance_dir() / (instance_key(server) + '.owner')
+
+
+def read_owner(server):
+    try:
+        owner = owner_file(server).read_text().strip()
+        return owner if re.fullmatch('[a-f0-9]{32}', owner) else ''
+    except (OSError, UnicodeError): return ''
+
+
+def monitor_takeover():
+    while True:
+        time.sleep(0.4)
+        owner = _OWNER
+        if not owner: continue
+        stop = instance_dir() / (owner + '.stop')
+        if stop.exists() and owner == _OWNER:
+            stop.unlink(missing_ok=True)
+            # Never signal a PID taken from disk. Only the matching worker exits.
+            os._exit(73 if NATIVE else 0)
+
+
+def claim_server(server):
+    global _SERVER_LOCK, _SERVER, _OWNER
+    if _SERVER == server: return True
+    handle = acquire_server(server)
+    if handle is None: return False
+    old = _SERVER_LOCK
+    try:
+        path = owner_file(server)
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        owner = _secrets.token_hex(16)
+        tmp = path.with_suffix('.' + owner)
+        tmp.write_text(owner)
+        tmp.replace(path)
+        _SERVER_LOCK, _SERVER, _OWNER = handle, server, owner
+    except Exception:
+        release_server(handle)
+        raise
+    if old is not None:
+        release_server(old)
+    else:
+        threading.Thread(target=monitor_takeover, daemon=True).start()
+    return True
+
+
+def claim_worker():
+    global _LOCK
+    if not single(): return False
+    claimed = False
+    try:
+        claimed = claim_server(server_key(load()))
+        return claimed
+    finally:
+        if not claimed:
+            _LOCK.close()
+            _LOCK = None
+
+
+def duplicate_info():
+    server = server_key(load())
+    data = {}
+    if MAC and CONF.parent == Path.home() / 'Library' / 'Application Support' / 'Palverse Agent':
+        try: data = mac_service_request(None)
+        except Exception: pass
+    # Legacy Mac login services predate the machine lock. Only offer to stop
+    # the launchd job if it owns the authenticated connection and config lock.
+    target = data.pop('_launch_agent', '')
+    probe = acquire_server(server)
+    if probe is None:
+        target = read_owner(server)
+    else:
+        release_server(probe)
+    if not data: data['error'] = 'Another agent is running for ' + server
+    return {**data, 'duplicate': server, 'target': target}
+
+
+def request_takeover(server, target):
+    current = duplicate_info()
+    if not target or (server, target) != (current['duplicate'], current['target']):
+        raise RuntimeError('The running agent changed. Check its status again.')
+    if target.startswith('launchd:'):
+        subprocess.run(['launchctl', 'kill', 'SIGTERM', f'gui/{os.getuid()}/{LABEL}'],
+                       check=True, capture_output=True, timeout=4)
+    else:
+        (instance_dir() / (target + '.stop')).touch(mode=0o600)
+    for _ in range(60):
+        time.sleep(0.1)
+        if claim_worker(): return
+    raise RuntimeError('The existing agent has not released its lock. No second worker was started.')
+
+
+def wait_for_worker():
+    """A second native app can show the existing service or explicitly take over."""
+    channel = os.environ['PALVERSE_IPC_CHANNEL']
+    for line in sys.stdin:
+        req = json.loads(line)
+        action = req.get('action')
+        acquired = False
+        try:
+            if action is None:
+                if claim_worker():
+                    acquired = True
+                    data = ui_state()
+                else: data = duplicate_info()
+            elif action.get('action') == 'takeover':
+                request_takeover(action.get('server'), action.get('target'))
+                acquired = True
+                data = {'note': 'This app now runs the agent.'}
+            elif MAC:
+                data = mac_service_request(action)
+            else: data = {'error': 'Another agent is running.'}
+        except Exception as e: data = {'error': str(e)}
+        print(channel + json.dumps({'id': req['id'], 'data': data}), flush=True)
+        if acquired: return True
+    return False
 
 
 _LOCK = None
@@ -2090,12 +2318,24 @@ def cmd_run(a):
     headless = service != 'desktop'
     if service == 'remote-chrome' and not sys.platform.startswith('linux'):
         sys.exit('The Remote Chrome service requires Linux.')
-    if not single():
-        if headless:
-            sys.exit('The Palverse agent is already running for this account.')
-        if AS_SERVICE:  # a Terminal copy is running: wait for it to stop, then take over (launchd keeps this one alive)
-            while not single(): time.sleep(15)
-        else: print(f'The Palverse agent is already running (settings: {ui_url()}).'); return
+    if NATIVE: follow_parent()
+    if not claim_worker():
+        if NATIVE:
+            if not wait_for_worker(): return
+        elif AS_SERVICE and not getattr(a, 'take_over', False):
+            say('Another agent is running for ' + server_key(load()) + '. Waiting for it to stop.')
+            while not claim_worker(): time.sleep(15)
+        else:
+            info = duplicate_info()
+            print('Another agent is running on this computer for ' + info['duplicate'] + '.', file=sys.stderr)
+            if not info['target']:
+                sys.exit('Stop the existing agent from its original account or app first.')
+            approved = getattr(a, 'take_over', False)
+            if not approved and sys.stdin and sys.stdin.isatty():
+                approved = input('Stop that agent and take over? Active work may be interrupted. [y/N] ').strip().lower() in ('y', 'yes')
+            if not approved: sys.exit('Keeping the existing agent. Use run --take-over to replace it.')
+            try: request_takeover(info['duplicate'], info['target'])
+            except Exception as e: sys.exit(str(e))
     if headless:
         say(f'Palverse agent {VERSION} running {service}')
         try: worker(service=service)
@@ -2104,16 +2344,12 @@ def cmd_run(a):
 
     if WIN: win_init()
     if NATIVE:
-        follow_parent()
         threading.Thread(target=native_requests, daemon=True).start()
     else:
-        serve_ui()
+        ui_ready = serve_ui()
     c = load()
-    if MAC and c.get('token'):
-        try: request_permissions()  # missing ones: macOS adds this program to its lists and shows its own prompt
-        except Exception: pass
     say(f"Palverse desktop agent {VERSION}: “{c.get('name') or 'not paired'}” · mode {c.get('mode', 'ask')} · Ctrl+C to stop")
-    if MAC and not NATIVE and not getattr(a, 'no_open', False) and not AS_SERVICE and not c.get('token'): subprocess.run(['open', ui_url()])
+    if MAC and not NATIVE and ui_ready and not getattr(a, 'no_open', False) and not AS_SERVICE and not c.get('token'): subprocess.run(['open', ui_url()])
     try: worker()
     except KeyboardInterrupt: print('\nStopped. Agents now see this computer as offline.')
     finally:
@@ -2179,7 +2415,7 @@ def cmd_session(a):
 
 
 def cmd_unpair(a):
-    c = load(); c.pop('token', None); c.pop('device', None); save(c); print('Forgotten on this computer. Remove it in Palverse too (Agent Settings → Computers).')
+    c = load(); c.pop('token', None); c.pop('device', None); c.pop('remote_control', None); save(c); print('Forgotten on this computer. Remove it in Palverse too (Agent Settings → Computers).')
 
 
 def cmd_service(a):
@@ -2234,12 +2470,60 @@ def start_brain_login(instance):
     threading.Thread(target=run, daemon=True).start()
 
 
+def mac_service_request(action):
+    """Use the existing login service only when it owns both the lock and our connected socket."""
+    token = load().get('ui_token')
+    if not token:
+        raise RuntimeError('Another Palverse Agent is running. Quit the other app to use this one.')
+    conn = http.client.HTTPConnection('127.0.0.1', UI_PORT, timeout=4 if action is None else 40)
+    try:
+        conn.connect()
+        # Check the accepted connection before sending the UI token. A listener on the
+        # usual port alone is not proof that this is the process holding agent.lock.
+        def files(*args):
+            return subprocess.check_output(['/usr/sbin/lsof', '-nP', '-a', '-u', str(os.getuid()),
+                                            '-Fpn', *args], text=True, timeout=2, stderr=subprocess.DEVNULL).splitlines()
+        holders = {line for line in files(str(CONF.parent / 'agent.lock')) if line.startswith('p')}
+        peer = f'n127.0.0.1:{UI_PORT}->127.0.0.1:{conn.sock.getsockname()[1]}'
+        pid = None
+        for line in files(f'-iTCP:{UI_PORT}'):
+            if line.startswith('p'): pid = line
+            if line == peer and pid in holders: break
+        else:
+            raise RuntimeError('Could not verify the running Palverse service.')
+        headers = {'X-Token': token, 'Content-Type': 'application/json'}
+        if action is None:
+            conn.request('GET', '/api/state', headers=headers)
+        else:
+            conn.request('POST', '/api/action', json.dumps(action), headers)
+        response = conn.getresponse()
+        data = json.load(response)
+        if response.status == 403:
+            raise RuntimeError('The running service rejected the settings request.')
+        if action is None and 'version' in data:
+            data['login_service'] = True
+            job = subprocess.run(['launchctl', 'print', f'gui/{os.getuid()}/{LABEL}'],
+                                 capture_output=True, text=True, timeout=2)
+            if (job.returncode == 0 and server_key(data) == server_key(load())
+                    and re.search(r'(?m)^\s*pid = ' + pid[1:] + r'$', job.stdout)):
+                data['_launch_agent'] = 'launchd:' + pid[1:]
+        return data
+    except (OSError, subprocess.SubprocessError, http.client.HTTPException) as e:
+        raise RuntimeError('Cannot reach the running Palverse service. Check for another open copy.') from e
+    finally:
+        conn.close()
+
+
 def native_requests():
     """Settings requests use the native parent's inherited pipes."""
     channel = os.environ['PALVERSE_IPC_CHANNEL']
     def respond(request):
         try:
-            data = ui_state() if request['action'] is None else (lambda r: r if isinstance(r, dict) else {'note': r})(ui_action(request['action']))
+            if request['action'] is None:
+                data = ui_state()
+            else:
+                result = ui_action(request['action'])
+                data = result if isinstance(result, dict) else {'note': result}
         except Exception as e:
             data = {'error': str(e)}
         print(channel + json.dumps({'id': request['id'], 'data': data}), flush=True)
@@ -2266,6 +2550,7 @@ def main():
     ap = argparse.ArgumentParser(prog='palverse_agent.py', description='Palverse desktop agent'); sub = ap.add_subparsers(dest='cmd')
     p = sub.add_parser('pair'); p.add_argument('code'); p.add_argument('--name'); p.add_argument('--server')
     p = sub.add_parser('run')
+    p.add_argument('--take-over', action='store_true', help='stop the existing same-account worker for this server before starting')
     p.add_argument('--no-open', action='store_true')
     p.add_argument('--log', metavar='FILE', nargs='?', const=str(Path(__file__).with_name('agent.log')),
                    help='write the output to FILE (default: agent.log next to this program)')

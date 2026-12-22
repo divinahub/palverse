@@ -29,7 +29,7 @@ class SkillAccountsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_customer_needs_own_keys(self):
         none = await SW.skill_accounts(app(None), 'acme', {'sandbox': True})
-        self.assertEqual({k: v['ok'] for k, v in none.items()}, {'airtable': False, 'supabase': False, 'composio': False, 'drive': False, 'buffer': False})
+        self.assertEqual({k: v['ok'] for k, v in none.items()}, {'airtable': False, 'supabase': False, 'composio': False, 'buffer': False})
         cat = SW.mark_accounts(CAT, none, True)
         by = {x['id']: x for x in cat['skills']}
         self.assertNotIn('needs', by['email'])  # a skill with no account stays as it is

@@ -121,7 +121,7 @@ with patch.object(PA, 'ask', side_effect=AssertionError('headless prompt')), \
     PA.handle({**c, 'mode': 'auto'}, job('run', command='echo headless'), service='headless')
     assert posted[-1][1]['result']['stdout'].strip() == 'headless'
 
-with patch.object(PA, 'single', return_value=True), patch.object(PA, 'worker') as worker, \
+with patch.object(PA, 'claim_worker', return_value=True), patch.object(PA, 'worker') as worker, \
         patch.object(PA, 'serve_ui', side_effect=AssertionError('headless UI')):
     from argparse import Namespace
     PA.cmd_run(Namespace(headless=True))
