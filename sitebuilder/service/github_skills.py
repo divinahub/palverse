@@ -15,7 +15,7 @@ from pathlib import Path
 import skills
 
 GITHUB_API, CODELOAD = 'https://api.github.com', 'https://codeload.github.com'
-TAR_MAX = 100 * 1024 * 1024          # the downloaded tarball of the whole repo
+TAR_MAX = 100 * 1024 * 1024          # the downloaded tarball of the whole repo (default; Palverse sends its System Settings value)
 TIMEOUT = 60
 NAME_RE = re.compile(r'^[A-Za-z0-9_.-]{1,100}$')
 SEG_RE = re.compile(r'^[A-Za-z0-9_.@+-][A-Za-z0-9_.@+ -]{0,199}$')
@@ -68,7 +68,8 @@ def http_get(url, accept=None, limit=1024 * 1024, out=None):
             n = 0
             while chunk := r.read(1 << 16):
                 n += len(chunk)
-                if n > limit: raise GithubError(f'The repository is larger than {limit // 1024 // 1024} MB; link a smaller repository.', 413)
+                if n > limit: raise GithubError(f'The repository is larger than {limit // 1024 // 1024} MB, the limit set in Palverse '
+                                                'Administration → System Settings; link a smaller repository or ask the platform owner to raise it.', 413)
                 out.write(chunk)
             return b''
     except urllib.error.HTTPError as e:
@@ -99,9 +100,14 @@ def resolve(owner, repo, segs, is_file):
     raise last or GithubError('Not found on GitHub.', 404)
 
 
-def download(owner, repo, sha, dest):
-    """The commit's tarball -> dest (a file path)."""
-    with open(dest, 'wb') as f: GET(f'{CODELOAD}/{owner}/{repo}/tar.gz/{sha}', None, TAR_MAX, f)
+def tar_max(mb=None):
+    """Bytes from the MB Palverse sent (a whole number from 1), else TAR_MAX."""
+    return mb * 1024 * 1024 if isinstance(mb, int) and not isinstance(mb, bool) and mb >= 1 else TAR_MAX
+
+
+def download(owner, repo, sha, dest, limit=None):
+    """The commit's tarball -> dest (a file path), at most `limit` bytes (TAR_MAX)."""
+    with open(dest, 'wb') as f: GET(f'{CODELOAD}/{owner}/{repo}/tar.gz/{sha}', None, limit or TAR_MAX, f)
 
 
 def extract(tar_path, path, dest, pack=False):
@@ -207,7 +213,7 @@ def install_name(folder, name=None):
     raise GithubError('Give the skill a name (2-37 lowercase letters, digits and dashes).')
 
 
-def fetch(url, workdir, sha=None):
+def fetch(url, workdir, sha=None, limit=None):
     """Download the skill a link points to into workdir/skill. -> (folder, source). `sha`: the reviewed commit; refused when
     the link resolves to another one now (its branch moved: review again). GithubError with `choices` (links of each skill)
     when the folder holds several skills."""
@@ -216,7 +222,7 @@ def fetch(url, workdir, sha=None):
     if sha is not None and got != sha:
         raise GithubError(f'The link now points to a newer commit ({got[:7]}; reviewed {str(sha)[:7]}): review it again before installing.', 409, sha=got)
     work = Path(workdir); tar = work / 'repo.tar.gz'; dest = work / 'skill'; dest.mkdir()
-    try: download(owner, repo, got, tar); found = extract(tar, path, dest)
+    try: download(owner, repo, got, tar, limit); found = extract(tar, path, dest)
     finally: tar.unlink(missing_ok=True)
     base = f'https://github.com/{owner}/{repo}/tree/{got}'
     if found != ['']:
@@ -226,14 +232,14 @@ def fetch(url, workdir, sha=None):
     return dest, {'github': f'{owner}/{repo}', 'path': path, 'sha': got, 'url': f'{base}/{path}'.rstrip('/')}
 
 
-def fetch_pack(url, workdir, sha=None):
+def fetch_pack(url, workdir, sha=None, limit=None):
     """A repo (or folder) of several skills, downloaded whole. -> (folder, source, {name: skill folder}, pack name)."""
     owner, repo, segs, is_file = parse(url)
     got, path = resolve(owner, repo, segs, is_file)
     if sha is not None and got != sha:
         raise GithubError(f'The link now points to a newer commit ({got[:7]}; reviewed {str(sha)[:7]}): review it again before installing.', 409, sha=got)
     work = Path(workdir); tar = work / 'repo.tar.gz'; dest = work / 'pack'; dest.mkdir()
-    try: download(owner, repo, got, tar); found = extract(tar, path, dest, pack=True)
+    try: download(owner, repo, got, tar, limit); found = extract(tar, path, dest, pack=True)
     finally: tar.unlink(missing_ok=True)
     if not found: raise GithubError('There is no SKILL.md in that folder of the repository, so it holds no Claude skill.', 404)
     dirs = {}

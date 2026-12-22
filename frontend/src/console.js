@@ -40,6 +40,7 @@ function detailHTML() {
     return `<div class="grp"><label class="ck"><input type="checkbox" data-group="${esc(g.id)}"${st === 'all' ? ' checked' : ''}${st === 'some' ? ' data-some' : ''}> <b>${esc(g.label)}</b></label>
       <div class="cmds">${g.commands.map(x => `<label class="ck"><input type="checkbox" data-cmd="${esc(x)}"${sh.commands.includes(x) ? ' checked' : ''}> <code>${esc(x)}</code></label>`).join('')}</div></div>`; }).join('');
   const known = new Set(c.shell_groups.flatMap(g => g.commands)), extra = sh.commands.filter(x => !known.has(x));
+  const del = '';
   return `${S.msg ? `<div class="msg ${S.msg.ok ? 'ok' : 'err'}" role="status">${esc(S.msg.text)}</div>` : ''}
   <h3 style="margin:0 0 4px">${esc(t.name)} <small class="mu">${esc(t.id)}</small></h3>
   <p class="mu" style="margin:0 0 12px">${t.members} members · ${t.staff} AI staff${t.unlimited ? ' · no plan limits' : ''}</p>
@@ -50,6 +51,7 @@ function detailHTML() {
     ${t.admin ? '<small class="mu">The master workspace keeps its owner.</small>' : ''}</div>
   <div class="box"><b>Access</b><div class="row"><span style="flex:1">${t.suspended ? '⏸ Paused: members cannot use this workspace and its Telegram bots answer that it is paused.' : '🟢 Active'}</span>
     ${t.admin ? '' : `<button class="${t.suspended ? 'ok' : 'bad'}" data-save="access"${dis}>${t.suspended ? 'Restore access' : 'Pause workspace'}</button>`}</div></div>
+  ${del}
   <div class="box"><b>Plan (set by Palverse, no charge)</b><div class="row">
     <select data-f="plan">${S.data.plans.map(p => `<option value="${esc(p.id)}"${p.id === S.plan ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</select>
     <button class="ok" data-save="plan"${dis}>Set plan</button></div>
@@ -68,6 +70,7 @@ function detailHTML() {
       <small class="mu">${sh.commands.length} chosen.</small>` : ''}
     <div class="row" style="margin-top:12px"><button class="ok" data-save="perms"${dis}>Save permissions</button></div></div>`;
 }
+
 
 function render() {
   if (!root) return;
@@ -101,7 +104,7 @@ async function save(what) {
 
 export function openConsole() {
   if (!document.getElementById('pvconcss')) { const s = document.createElement('style'); s.id = 'pvconcss'; s.textContent = css; document.head.appendChild(s); }
-  S = { data: null, q: '', sel: '', draft: null, msg: null, busy: false, owner: '', plan: '', err: '' };
+  S = { data: null, q: '', sel: '', draft: null, msg: null, busy: false, owner: '', plan: '', err: '', del: null };
   root?.remove(); root = document.createElement('div'); root.id = 'pvcon';
   root.innerHTML = `<div class="win" role="dialog" aria-label="Workspaces"><div class="hd"><h2>🏢 Workspaces</h2><input data-f="q" placeholder="Search name, id or owner email" style="width:min(280px,40vw)"><button data-x aria-label="Close">✕</button></div><div class="body"><div class="list"></div><div class="det"></div></div></div>`;
   document.body.appendChild(root);

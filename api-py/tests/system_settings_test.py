@@ -16,8 +16,9 @@ async def main():
 
     # never saved: the defaults
     code, r = await SS.api(A, None, '/api/admin/settings', 'GET', 'o@x')
-    assert code == 200 and r['limits']['cloud_brains'] == {'name': 'Cloud Brains', 'value': 1, 'default': 1, 'max': SS.MAX}, r
-    assert r['limits']['local_brains']['value'] == 3 and r['updated'] is None and set(r['limits']) == {'cloud_brains', 'local_brains'}
+    assert code == 200 and r['limits']['cloud_brains'] == {'name': 'Cloud Brains', 'value': 1, 'default': 1, 'min': 0, 'max': SS.MAX}, r
+    assert r['limits']['local_brains']['value'] == 3 and r['updated'] is None and list(r['limits']) == ['cloud_brains', 'local_brains']
+    assert await SS.github_repo_mb(A) == 100
 
     await db.staff_brains.insert_many([{'id': 'brain_c1', 'tenant_id': 't1', 'type': 'claude_code'},
                                        {'id': 'brain_c2', 'tenant_id': 't2', 'type': 'codex'}])
@@ -26,7 +27,9 @@ async def main():
 
     # invalid values are refused and nothing is saved
     for bad in ({'limits': {'cloud_brains': -1}}, {'limits': {'cloud_brains': SS.MAX + 1}}, {'limits': {'cloud_brains': 2.5}},
-                {'limits': {'cloud_brains': True}}, {'limits': {'cloud_brains': '3'}}, {'limits': {'disk': 5}}, {'limits': {}}, [], {'x': 1}):
+                {'limits': {'cloud_brains': True}}, {'limits': {'cloud_brains': '3'}}, {'limits': {'disk': 5}}, {'limits': {}}, [], {'x': 1},
+                {'limits': {'github_repo_mb': 0}}, {'limits': {'github_repo_mb': SS.REPO_MB_MAX + 1}}, {'limits': {'github_repo_mb': 1.5}},
+                {'limits': {'disk_mb': -1}}, {'limits': {'computers': SS.MAX + 1}}):  # the last five: unknown in the public edition
         body['v'] = bad
         code, r = await SS.api(A, None, '/api/admin/settings', 'PUT', 'o@x')
         assert code == 400 and r['error'], (bad, r)
@@ -47,6 +50,7 @@ async def main():
     assert code == 200 and r['limits']['cloud_brains']['value'] == 3 and r['limits']['local_brains']['value'] == 0
     try: await RL.check(A, 't1', 'local_brains'); raise AssertionError('Local Brains are off')
     except RL.LimitError as e: assert 'turned off' in str(e)
+
 
     # lowering below what a workspace has removes nothing; only adding is refused
     body['v'] = {'limits': {'cloud_brains': 0}}

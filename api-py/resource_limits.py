@@ -4,10 +4,10 @@
                 (Palverse server) + every agent's workspace folder (work/) on the agent host
   cloud_brains  1: Brain Pool brains running on the agent host (Claude Code / Codex with the workspace's own account)
   local_brains  3: brains on the workspace's computers, through Palverse Agent
-                (the platform owner can change both brain limits in Administration → System Settings, system_settings.py)
   computers     3: paired computers (Palverse Agent); none for the platform's own workspaces and any the platform owner owns
                 (app.plan_exempt, 2026-12-22)
 
+The platform owner can change each of these in Administration → System Settings (system_settings.py, 2026-12-22).
 Things already over a limit stay; only adding more is refused. Usage is shown in ⚙ → Account → Usage (GET /api/billing `resources`).
 
 A workspace may carry its own tighter limits in tenants.res_limits (Palverse Cloud's free sign-ups, 2026-12-21: FREE below):
@@ -79,7 +79,7 @@ async def local_brains(A, T):
 
 
 async def limits(A, T=None):
-    """The limits now: the defaults above, with the brain limits saved in System Settings; with T, that workspace's own
+    """The limits now: the defaults above, with the limits saved in System Settings; with T, that workspace's own
     tighter ones (tenants.res_limits) on top."""
     import system_settings as SS
     out = LIMITS | await SS.limits(A)
@@ -139,7 +139,8 @@ async def check(A, T, what, adding=1):
                                           f'A workspace can have {n} Cloud Brain{s}. Remove {"the one you have" if n == 1 else "one"} first, or run more brains on your own computers with Palverse Agent.',
                           'local_brains': 'Local Brains are turned off for workspaces.' if not n else
                                           f'A workspace can have {n} Local Brain{s} (via Palverse Agent). Remove one, or remove a computer, first.',
-                          'computers': f'A workspace can have {n} computers. Remove one in ☰ → Computers first.'}[what])
+                          'computers': 'Pairing computers is turned off for workspaces.' if not n else
+                                       f'A workspace can have {n} computer{s}. Remove one in ☰ → Computers first.'}[what])
 
 
 async def block(A, T, what, adding=1):

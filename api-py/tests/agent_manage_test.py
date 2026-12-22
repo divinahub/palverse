@@ -168,7 +168,7 @@ async def test_github_skills():
     r = await AM.manage_api(A, Req({'github': link}), url + '/review', 'POST', tok(role='member'))  # anyone may ask for a review
     j = json.loads(r.body)
     assert r.status_code == 200 and j['source']['sha'] == sha and f'--sha {sha}' in j['next'] and j['installed'] is None
-    assert sent[-1] == ('POST', '/tenant/t1/skills/github', {'tenant': 't1', 'url': link, 'review': True})
+    assert sent[-1] == ('POST', '/tenant/t1/skills/github', {'tenant': 't1', 'url': link, 'review': True, 'repo_max_mb': 100})  # System Settings default
     r = await AM.manage_api(A, Req({'github': 'https://github.com/o/r/tree/main/skills'}), url + '/review', 'POST', tok())
     assert r.status_code == 409 and json.loads(r.body)['choices'] == ['https://github.com/o/r/tree/x/skills/pdf']
     assert (await AM.manage_api(A, Req({'github': 'https://evil.example/x'}), url + '/review', 'POST', tok())).status_code == 400
@@ -178,7 +178,7 @@ async def test_github_skills():
     r = await AM.manage_api(A, Req({'github': link, 'sha': sha}), url, 'POST', tok())
     j = json.loads(r.body)
     assert r.status_code == 201 and j['tools'] == ['ws-pdf'] and j['needs_packages'] == ['pypdf'] and j['source']['sha'] == sha
-    assert sent[-1] == ('POST', '/tenant/t1/skills/github', {'tenant': 't1', 'url': link, 'sha': sha})
+    assert sent[-1] == ('POST', '/tenant/t1/skills/github', {'tenant': 't1', 'url': link, 'sha': sha, 'repo_max_mb': 100})
     rec = await AM.skill_log(A).find_one({'tenant_id': 't1', 'name': 'pdf'})
     assert rec['source']['github'] == 'o/r' and rec['by'] == 'ada@t1.test'
 
@@ -209,7 +209,7 @@ async def test_skill_packs():
     r = await AM.manage_api(A, Req({'github': link, 'sha': sha, 'pack': True}), url, 'POST', tok())
     j = json.loads(r.body)
     assert r.status_code == 201 and j['tools'] == ['ws-ps2', 'ws-vox'] and 'skill-setup anim' in j['note'], j
-    assert sent[-1][2] == {'tenant': 't1', 'url': link, 'sha': sha, 'pack': True}
+    assert sent[-1][2] == {'tenant': 't1', 'url': link, 'sha': sha, 'pack': True, 'repo_max_mb': 100}
     assert (await AM.manage_api(A, Req({'script': 'kit/setup.sh'}), url + '/packs/anim/setup', 'POST', tok(role='member'))).status_code == 403
     r = await AM.manage_api(A, Req({'script': 'kit/setup.sh', 'args': []}), url + '/packs/anim/setup', 'POST', tok())
     assert r.status_code == 200 and json.loads(r.body)['setup']['state'] == 'running'

@@ -106,7 +106,7 @@ one-line hint pointing the agent there (`staff_wiring.GITHUB_LINK_RE`).
 
 1. **Review** (`POST /api/agent/manage/skills/review {github}`, anyone in the chat) → agent host `POST /agents/tenant/<t>/skills/github
    {url, review: true}`: the link's branch/tag is resolved to a **commit sha** (GitHub API), that commit's tarball is downloaded
-   (codeload, 100 MB max) and only the skill's folder extracted (no links, no hidden files, the workspace-skill limits). Returns the
+   (codeload, at most the size set in Administration → System Settings, default 100 MB) and only the skill's folder extracted (no links, no hidden files, the workspace-skill limits). Returns the
    files, the commands it would be allowed, Python packages it imports, warnings from a static scan (file:line: downloads or runs
    code, runs programs, network, secrets/outside files, "ignore your rules" text, hidden content), the source, and for an
    update the files added/changed/removed. Nothing is installed. A folder of several skills returns `choices` (a link per skill).

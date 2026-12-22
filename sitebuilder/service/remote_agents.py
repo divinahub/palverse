@@ -1748,10 +1748,11 @@ class RemoteAgents:
             if o['tenant'] != tenant: raise GridError(404, 'Workspace not found.')
             tdir = self.tenant_skills_dir(tenant)
             url, sha, name, only_review, as_pack = o.get('url'), o.get('sha'), o.get('name') or None, bool(o.get('review')), bool(o.get('pack'))
+            limit = github_skills.tar_max(o.get('repo_max_mb'))  # Palverse's System Settings
             if not only_review and not (isinstance(sha, str) and github_skills.SHA_RE.match(sha)):
                 raise GridError(400, 'Review the skill first: install takes the commit (sha) the review showed.')
             def pack_run(tmp, sha_=None):
-                folder, source, dirs, pname = github_skills.fetch_pack(url, tmp, sha_)
+                folder, source, dirs, pname = github_skills.fetch_pack(url, tmp, sha_, limit)
                 pname = github_skills.install_name_of(name) if name else pname
                 return folder, source, dirs, pname
             def run():
@@ -1762,7 +1763,7 @@ class RemoteAgents:
                         rec = skills.install_pack(folder, tdir, pname, dirs, source)
                         return {'pack': pname, 'skills': sorted(skills.tenant_id_of(n) for n in dirs), 'replaced': rec['replaced'],
                                 'setup_candidates': rec['setup_candidates'], 'source': source}
-                    try: folder, source = github_skills.fetch(url, tmp, None if only_review else sha)
+                    try: folder, source = github_skills.fetch(url, tmp, None if only_review else sha, limit)
                     except github_skills.GithubError as e:
                         if e.code != 300 or not only_review: raise
                         with tempfile.TemporaryDirectory(prefix='gh-pack-') as tmp2:  # several skills: review them as a pack too

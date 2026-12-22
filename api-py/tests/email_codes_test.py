@@ -71,9 +71,23 @@ async def main():
     # the email: Palverse colours, the code and the free workspace (sign-up only)
     subj, text, html = EC.code_email('705334', 'signup', 'https://palverse.io')
     assert subj == 'Your Palverse verification code' and '705334' in text and '705334' in html
-    assert 'Expires in 10 minutes' in html and 'Your free workspace' in html and '100 MB storage' in html and '<img' not in html, 'no images (Gmail held the version with one)'
+    assert 'Expires in 10 minutes' in html and 'Your free workspace' in html and '100 MB storage' in html and 'src="cid:' + EC.LOGO_CID + '"' in html and 'https://palverse.io/brand' not in html, 'the logo travels in the email (Gmail held a version that loaded it from a site)'
     _, _, reset_html = EC.code_email('111222', 'reset', 'https://palverse.io')
     assert 'set a new password' in reset_html and 'Your free workspace' not in reset_html
+
+    # the mail carries the logo as an inline attachment the html points to
+    sent = []
+    class FakeSMTP:
+        def __init__(self, *a, **k): pass
+        def login(self, u, p): pass
+        def send_message(self, m): sent.append(m)
+        def quit(self): pass
+    old = EC.smtplib.SMTP_SSL; EC.smtplib.SMTP_SSL = FakeSMTP
+    try: EC._smtp_send({'host': 'h', 'user': 'u@x.com', 'password': 'p'}, 'a@b.c', subj, text, html)
+    finally: EC.smtplib.SMTP_SSL = old
+    parts = {p.get_content_type(): p for p in sent[0].walk()}
+    assert set(parts) >= {'multipart/alternative', 'multipart/related', 'text/plain', 'text/html', 'image/png'}, set(parts)
+    assert parts['image/png']['Content-ID'] == f'<{EC.LOGO_CID}>' and parts['image/png'].get_content()[:4] == b'\x89PNG'
     print('email_codes_test ok')
 
 

@@ -383,6 +383,9 @@ GITHUB_RE = re.compile(r'^(https://(www\.)?github\.com/|github:)[^\s]{3,490}$')
 
 async def host_skills(A, T, sub, body, timeout=60):
     import remote_agents as RAG
+    if sub == '/github':  # the largest repository the agent host may download (Administration → System Settings)
+        import system_settings as SS
+        body = body | {'repo_max_mb': await SS.github_repo_mb(A)}
     code, d = await RAG.remote(A, 'POST', f'/tenant/{urllib.parse.quote(T, safe="")}/skills{sub}', body, timeout)
     if code in (404, 405) and str(d.get('error') or d.get('detail') or '') in ('Not Found', 'Method Not Allowed', ''):
         raise ManageError(503, 'The agent host does not offer workspace skills yet (it needs an update).')

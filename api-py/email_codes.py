@@ -7,9 +7,9 @@
 Codes: 10 minutes, single use, 5 wrong tries end them; one live code per email and purpose (a new one replaces it); at most one email a
 minute and 5 an hour per address, 20 an hour per IP. Kept in auth_tokens {hash: 'otp:<purpose>:<email>', code (sha256), tries, pw?}.
 Mail: SMTP from /secrets/smtp.json {host, port: 465, user, password, from_address, from_name}. Without it (local development) the code
-is printed in the API log instead. The email has no images: Gmail held a first version that loaded its logo picture from a domain
-other than the sender's, so the logo is drawn inline."""
-import asyncio, hashlib, hmac, json, secrets, smtplib, ssl
+is printed in the API log instead. The logo (email_logo.png) travels inside the email as an inline attachment (cid:), never
+loaded from a website: Gmail held a first version that loaded its logo picture from a domain other than the sender's."""
+import asyncio, hashlib, hmac, json, os, secrets, smtplib, ssl
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
@@ -18,6 +18,8 @@ from html import escape
 import accounts as ACC
 
 TTL_MIN, MAX_TRIES = 10, 5
+LOGO_CID = 'palverse-logo@palverse.io'
+LOGO_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'email_logo.png')
 _sent: dict = {}  # (kind, key) -> [ms]: codes mailed, per address and per IP
 
 
@@ -68,8 +70,7 @@ def code_email(code, purpose, site):
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:600px;margin:0 auto;background:#FFFFFF">
 <tr><td style="background:{NAVY};border-bottom:3px solid {ACCENT}" align="center">
   <div style="padding:28px 16px 24px">
-    <table role="presentation" cellpadding="0" cellspacing="0" align="center"><tr><td align="center" valign="middle" width="52" height="52"
-      style="width:52px;height:52px;border:2px solid {ACCENT};border-radius:14px;font-family:{FONT};font-size:26px;font-weight:700;line-height:52px;color:{ACCENT}">P</td></tr></table>
+    <img src="cid:{LOGO_CID}" width="64" height="64" alt="Palverse" style="display:block;margin:0 auto;width:64px;height:64px;border:0">
     <div style="font-family:{FONT};font-size:24px;font-weight:600;color:{ACCENT};padding-top:14px">Palverse</div>
     <div style="font-family:{FONT};font-size:13px;color:#B7C2D9;letter-spacing:.2px;padding-top:6px">You have the vision. Your AI team does the work.</div>
   </div>
@@ -103,6 +104,11 @@ def _smtp_send(cfg, to, subject, text, html):
     m['From'] = formataddr((cfg.get('from_name') or 'Palverse', sender))
     m['To'], m['Subject'], m['Message-ID'], m['Date'] = to, subject, make_msgid(domain=sender.split('@')[-1]), formatdate(localtime=False)
     m.set_content(text); m.add_alternative(html, subtype='html')
+    try:
+        with open(LOGO_FILE, 'rb') as f: logo = f.read()
+    except OSError: logo = None
+    if logo:  # the html part becomes multipart/related with the logo, so nothing loads from a website
+        m.get_payload()[1].add_related(logo, 'image', 'png', cid=f'<{LOGO_CID}>', filename='palverse.png', disposition='inline')
     port = int(cfg.get('port') or 465)
     if port == 465: s = smtplib.SMTP_SSL(cfg['host'], port, context=ssl.create_default_context(), timeout=30)
     else: s = smtplib.SMTP(cfg['host'], port, timeout=30); s.starttls(context=ssl.create_default_context())
