@@ -64,6 +64,9 @@ async def main():
     assert dev['user'] == 'deployx' and dev['ip'] == '203.0.113.7'  # who the agent runs as, and the address our proxy saw (not the forged one)
     os.environ['PV_TRUSTED_PROXIES'] = '2'; req.headers['x-forwarded-for'] = '198.51.100.9, 203.0.113.8, 10.0.0.1'  # two proxies
     assert DV.client_ip(req) == '203.0.113.8'; del os.environ['PV_TRUSTED_PROXIES']
+    req = Req(token=tok); req.headers['x-forwarded-for'] = '203.0.113.20'  # a poll alone (no hello) keeps the address current
+    await DV.device_api(A, req, '/api/device/jobs/none', 'POST')
+    assert (await A.db.devices.find_one({}))['ip'] == '203.0.113.20'
     assert tok not in json.dumps(await A.db.devices.find_one({}), default=str)  # only the hash is stored
     assert (await DV.device_api(A, Req({'code': code}), '/api/device/pair', 'POST')).status_code == 400  # one use
     assert (await DV.device_api(A, Req(token='pvd_nope'), '/api/device/next', 'GET')).status_code == 401

@@ -67,6 +67,14 @@ async def main():
     r = await DV.owner_api(A, '/computers', 'POST', {}, 't1', None, 'ada@x')
     assert r.status_code == 409 and 'can have 3 computers' in json.loads(r.body)['error']
 
+    # the platform admin's workspaces (app.plan_exempt) pair any number of computers
+    async def plan_exempt(T): return T == 't1'
+    A.plan_exempt = plan_exempt
+    r = await DV.owner_api(A, '/computers', 'POST', {}, 't1', None, 'ada@x')
+    assert r.status_code == 201, r.body
+    u = await RL.usage(A, 't1'); assert u['limits']['computers'] is None and u['usage']['computers'] == 3, u
+    del A.plan_exempt
+
     # Palverse Agent registers local brains: past 3 in the workspace a new one is not registered
     await db.staff_brains.insert_one({'id': 'brain_l3', 'tenant_id': 't1', 'local_device': 'dv_2'})
     d2 = await db.devices.find_one({'id': 'dv_2'}, {'_id': 0})

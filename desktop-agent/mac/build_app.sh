@@ -3,18 +3,27 @@
 # in Resources. The app runs the core as its child, so macOS lists "Palverse Agent" in Privacy & Security, not Terminal or Python.
 # The app carries its own Python (python-build-standalone, pinned below, one per CPU in Resources/python/<arch>), so users need only
 # macOS 13+ (macOS 14 and later included). Building needs Xcode's command line tools (swiftc, lipo, codesign) and internet once (the Python builds are cached).
-#   desktop-agent/mac/build_app.sh            -> desktop-agent/dist/Palverse Agent.app and Palverse-Agent-mac.zip
+#   desktop-agent/mac/build_app.sh                 -> dist/Palverse Agent.app, Palverse-Agent-mac.zip (+ .dmg when notarized): universal
+#   ARCHS=x86_64 desktop-agent/mac/build_app.sh    -> the same for Intel Macs only, Palverse-Agent-mac-intel.zip/.dmg (smaller)
+#   ARCHS=arm64  desktop-agent/mac/build_app.sh    -> Apple silicon only, Palverse-Agent-mac-apple-silicon.zip/.dmg
 # For tenants: sign with a Developer ID Application certificate and notarize (then no "unidentified developer" warning).
 # (launcher.c is the older minimal launcher without a native UI; not used by this build.)
 set -euo pipefail
 cd "$(dirname "$0")/.."
 VER=$(sed -nE "s/^VERSION = '([^']+)'.*/\1/p" palverse_agent.py)
+ARCHS=${ARCHS:-arm64 x86_64}
+case "$ARCHS" in
+  "arm64 x86_64"|"x86_64 arm64") ARCHS="arm64 x86_64"; PKG=Palverse-Agent-mac ;;
+  x86_64) PKG=Palverse-Agent-mac-intel ;;
+  arm64)  PKG=Palverse-Agent-mac-apple-silicon ;;
+  *) echo "ARCHS must be arm64, x86_64 or \"arm64 x86_64\"" >&2; exit 2 ;;
+esac
 APP="dist/Palverse Agent.app"; TMP=$(mktemp -d)
 rm -rf "$APP"; mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-for A in arm64 x86_64; do
+for A in $ARCHS; do
   swiftc -parse-as-library -swift-version 5 -O -target $A-apple-macos13.0 -o "$TMP/pa-$A" mac/PalverseAgent.swift mac/ControlOverlay.swift
 done
-lipo -create -output "$APP/Contents/MacOS/Palverse Agent" "$TMP/pa-arm64" "$TMP/pa-x86_64"; rm -rf "$TMP"
+lipo -create -output "$APP/Contents/MacOS/Palverse Agent" "$TMP"/pa-*; rm -rf "$TMP"
 cp palverse_agent.py "$APP/Contents/Resources/palverse_agent.py"
 
 # Python for the core: the same version as the Windows app (windows/build_app.ps1), relocatable builds checked against pinned SHA-256s
@@ -22,7 +31,7 @@ PY_TAG=20261208; PY_VER=3.14.11
 PY_SHA_arm64=a69f847675d178c7569555ba9d5972eacbc35c537a9dae8cfe659aace7bff657
 PY_SHA_x86_64=7edb3fba65467e121e3f95e33312b2b22ec4d4e9fdcd8b97ecb4e3ef4f03c486
 CACHE=.cache/python; mkdir -p "$CACHE"
-for A in arm64 x86_64; do
+for A in $ARCHS; do
   T=$([ $A = arm64 ] && echo aarch64 || echo x86_64)
   F="$CACHE/cpython-$PY_VER+$PY_TAG-$T-apple-darwin-install_only_stripped.tar.gz"; SHA_VAR=PY_SHA_$A
   if [ ! -f "$F" ] || [ "$(shasum -a 256 "$F" | cut -d' ' -f1)" != "${!SHA_VAR}" ]; then
@@ -40,9 +49,11 @@ for A in arm64 x86_64; do
 done
 # Byte-code is compiled here, before signing, and never at run time (the app starts Python with -B): a .pyc added inside a signed
 # bundle breaks its seal and macOS then says the app "is damaged". unchecked-hash: valid whatever the file dates after unzipping.
-HOST_PY="$APP/Contents/Resources/python/$( [ "$(uname -m)" = arm64 ] && echo arm64 || echo x86_64 )/bin/python3"
-for A in arm64 x86_64; do
-  "$HOST_PY" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash "$APP/Contents/Resources/python/$A/lib/python${PY_VER%.*}" >/dev/null
+# Run a bundled Python this Mac can execute: its own CPU's, else the Intel one (on Apple silicon through Rosetta).
+HOST_A=$( [ "$(uname -m)" = arm64 ] && echo arm64 || echo x86_64 ); [ -d "$APP/Contents/Resources/python/$HOST_A" ] || HOST_A=x86_64
+HOST_PY=(arch "-$HOST_A" "$APP/Contents/Resources/python/$HOST_A/bin/python3")
+for A in $ARCHS; do
+  "${HOST_PY[@]}" -I -m compileall -q -j 0 --invalidation-mode unchecked-hash "$APP/Contents/Resources/python/$A/lib/python${PY_VER%.*}" >/dev/null
 done
 cp mac/AppIcon.icns mac/MenuIcon.png mac/MenuIcon@2x.png "$APP/Contents/Resources/"  # from mac/make_icons.py
 cat > "$APP/Contents/Info.plist" <<PL
@@ -93,16 +104,16 @@ if [ "$DIST" = 1 ] && [ -n "${NOTARY_PROFILE:-}" ]; then
 elif [ "$DIST" = 1 ]; then echo "Not notarized (set NOTARY_PROFILE): other Macs will refuse to open it." >&2
 else echo "Not a Developer ID signature: only this Mac will open the app; other Macs say it can't be opened." >&2
 fi
-(cd dist && rm -f Palverse-Agent-mac.zip && ditto -c -k --norsrc --noextattr --noqtn --keepParent "Palverse Agent.app" Palverse-Agent-mac.zip)
+(cd dist && rm -f $PKG.zip && ditto -c -k --norsrc --noextattr --noqtn --keepParent "Palverse Agent.app" $PKG.zip)
 # Disk image: macOS mounts it as is, with no unzip step that can alter the bundle. Signed and notarized like the app.
 if [ "$DIST" = 1 ] && [ -n "${NOTARY_PROFILE:-}" ]; then
   STAGE=$(mktemp -d); ditto "$APP" "$STAGE/Palverse Agent.app"; ln -s /Applications "$STAGE/Applications"
-  rm -f dist/Palverse-Agent-mac.dmg
-  hdiutil create -quiet -volname "Palverse Agent" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov dist/Palverse-Agent-mac.dmg
+  rm -f dist/$PKG.dmg
+  hdiutil create -quiet -volname "Palverse Agent" -srcfolder "$STAGE" -fs HFS+ -format UDZO -ov dist/$PKG.dmg
   rm -r "$STAGE"
-  codesign --force --timestamp --sign "$SIGN_ID" dist/Palverse-Agent-mac.dmg
-  xcrun notarytool submit dist/Palverse-Agent-mac.dmg --keychain-profile "$NOTARY_PROFILE" --wait
-  xcrun stapler staple dist/Palverse-Agent-mac.dmg
-  spctl -a -t open --context context:primary-signature -vv dist/Palverse-Agent-mac.dmg
+  codesign --force --timestamp --sign "$SIGN_ID" dist/$PKG.dmg
+  xcrun notarytool submit dist/$PKG.dmg --keychain-profile "$NOTARY_PROFILE" --wait
+  xcrun stapler staple dist/$PKG.dmg
+  spctl -a -t open --context context:primary-signature -vv dist/$PKG.dmg
 fi
-echo "Built $APP ($VER): move it to /Applications, then open it (menu-bar icon → Settings…)."
+echo "Built $APP ($VER, $ARCHS) and dist/$PKG.zip: move it to /Applications, then open it (menu-bar icon → Settings…)."

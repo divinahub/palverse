@@ -5,7 +5,8 @@
   cloud_brains  1: Brain Pool brains running on the agent host (Claude Code / Codex with the workspace's own account)
   local_brains  3: brains on the workspace's computers, through Palverse Agent
                 (the platform owner can change both brain limits in Administration → System Settings, system_settings.py)
-  computers     3: paired computers (Palverse Agent)
+  computers     3: paired computers (Palverse Agent); none for the platform's own workspaces and any the platform owner owns
+                (app.plan_exempt, 2026-12-22)
 
 Things already over a limit stay; only adding more is refused. Usage is shown in ⚙ → Account → Usage (GET /api/billing `resources`).
 
@@ -90,6 +91,12 @@ async def limits(A, T=None):
     return out
 
 
+async def exempt(A, T):
+    """The platform's own workspaces, those the platform owner owns, and any marked plan_exempt (app.plan_exempt)."""
+    pe = getattr(A, 'plan_exempt', None)
+    return bool(pe and await pe(T))
+
+
 async def counts(A, T):
     cloud, local = (await A.db.staff_brains.count_documents({'tenant_id': T, 'local_device': {'$exists': False}, 'type': {'$ne': 'api'}}),  # API brains use no agent host
                     await local_brains(A, T))
@@ -102,6 +109,7 @@ async def usage(A, T):
     d = await disk(A, T)
     L, c = await limits(A, T), await counts(A, T)
     if 'brains' not in L: c.pop('brains')  # only a workspace with its own total-brain limit shows the total
+    if await exempt(A, T): L['computers'] = None  # no limit
     return {'names': NAMES | ({'brains': 'Brains (all kinds)'} if 'brains' in L else {}), 'limits': L, 'usage': {'disk': d['bytes'], **c},
             'disk_parts': d['parts'], 'partial': d['partial']}
 
@@ -123,6 +131,7 @@ async def check(A, T, what, adding=1):
         raise LimitError(f'The free Palverse Cloud plan has {n} brain{"s" if n != 1 else ""}. Delete the one you have first to add another.'
                          if n == 1 else f'This workspace can have {n} brains. Delete one first.')
     if what == 'brains': return
+    if what == 'computers' and await exempt(A, T): return  # the platform admin's workspaces pair any number of computers
     used, n = c[what], L[what]
     if used + adding > n:
         s = 's' if n != 1 else ''

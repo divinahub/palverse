@@ -195,8 +195,10 @@ async def device_of(A, req):
     if not t.startswith('pvd_'): return None
     d = await devs(A).find_one({'hash': h(t)})
     if d:
-        d['last_seen'] = now_ms()
-        await devs(A).update_one({'id': d['id']}, {'$set': {'last_seen': d['last_seen']}})
+        d['last_seen'] = now_ms(); upd = {'last_seen': d['last_seen']}
+        ip = client_ip(req)  # every request, not only hello: an agent sends hello once at start, then only polls /next
+        if ip and ip != d.get('ip'): d['ip'] = upd['ip'] = ip
+        await devs(A).update_one({'id': d['id']}, {'$set': upd})
     return d
 
 
@@ -522,7 +524,7 @@ async def owner_api(A, sub, method, body, T, staff, email, *, can_view=False, fe
         log = [job_pub(j) async for j in jobs(A).find({'tenant_id': T, 'staff': staff}, {'_id': 0, 'result': 0, 'args': 0}).sort('created', -1).limit(50)]
         return J(200, {'computers': out, 'log': log, **can})
     if sub == '/computers' and method == 'POST':
-        import resource_limits as RL  # 3 computers a workspace
+        import resource_limits as RL  # 3 computers a workspace (none for the platform admin's, RL.exempt)
         if (r := await RL.block(A, T, 'computers')): return r
         code = ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(8))
         device = 'dv_' + secrets.token_hex(6)
