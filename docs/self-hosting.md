@@ -5,6 +5,8 @@ optional: each feature below stays off, with a clear message in the app, until y
 For local development use `docker compose up` (see the README); this page is about a real server.
 
 ## The easy way
+On a VPS, follow the step-by-step guide: [Install Palverse on a VPS](install-vps.md) (domain, firewall, install, first sign-in).
+
 `curl -fsSL https://raw.githubusercontent.com/divinahub/palverse/main/install.sh | bash` — no options needed: it runs on this computer
 at http://localhost:8080. On a server: `--domain team.example.com` (HTTPS), or `--ip` for a quick look over plain http on its IP.
 `--port N` picks another port, `--name N` a second install on the same machine, `--update` a new version (data kept).

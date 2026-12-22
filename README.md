@@ -35,7 +35,8 @@ Docker Desktop first), makes every password and key itself, starts the bundle (d
 app then adds a brain: a Direct API key (OpenAI or Anthropic), or sign in with Claude Code or Codex.
 Each gives agents the same tools, files and skills.
 
-- On a server with a domain (HTTPS, for real use): add `-s -- --domain team.example.com` after `bash`.
+- On a server with a domain (HTTPS, for real use): add `-s -- --domain team.example.com` after `bash`. Step by step:
+  [Install Palverse on a VPS](docs/install-vps.md).
 - Then: `palverse start | stop | restart | status | logs | update | uninstall`. On Linux it is also a systemd service that starts at
   boot (`sudo systemctl status palverse`); on a Mac it starts at login (Docker too). `palverse disable` turns that off.
 - More options (`--port`, `--ip`, `--name`) and what each optional feature needs: [docs/self-hosting.md](docs/self-hosting.md).
