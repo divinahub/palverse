@@ -35,6 +35,16 @@ class SkillAccountsTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('needs', by['email'])  # a skill with no account stays as it is
         self.assertIn('own sandbox', cat['permissions'][0]['help'])
 
+    async def test_retired_tool_is_dropped_not_refused(self):
+        async def catalog(A, fresh=False, tenant=None): return {'permissions': [], 'skills': [{'id': 'email'}]}
+        old = SW.skills_catalog; SW.skills_catalog = catalog
+        try:  # an agent given Drive before it was retired switches brains without it; asking for an unknown tool anew is still refused
+            self.assertEqual(await SW.brain_tools(None, 'claude_code', ['email', 'drive'], True, ['email', 'drive']), ['email'])
+            self.assertEqual(await SW.brain_tools(None, 'claude_code', ['drive'], True, ['drive']), [])
+            with self.assertRaises(SW.WiringError) as e: await SW.brain_tools(None, 'claude_code', ['email', 'drive'], True, ['email'])
+            self.assertEqual((e.exception.code, str(e.exception)), (400, 'Unsupported brain tools: drive'))
+        finally: SW.skills_catalog = old
+
 
 
 if __name__ == '__main__':

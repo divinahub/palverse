@@ -19,7 +19,9 @@ import { applyManager, bindOwnerEditor, clientLabel, membersCSS, ownerCSS, rende
 import * as MB from './metricsbar.js';
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { robotLayout, robotOverview, paintWall, officeOwnerFor } from './robot-office.mjs';
+import { createBreaks } from './office-breaks.mjs';
+import { furnishOffice } from './office-decor.mjs';
+import { robotLayout, robotOverview, paintWall, officeOwnerFor, ROOM_HALF } from './robot-office.mjs';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { RGBELoader } from 'three/examples/jsm/loaders/RGBELoader.js';
@@ -172,9 +174,10 @@ document.addEventListener('pointerdown', e => { if (ip.style.display == 'block' 
 function issChipUpd() { const c = document.getElementById('issChip'); if (!c) return; const bd = c.querySelector('.ibd'); bd.textContent = IS.tot > 99 ? '99+' : IS.tot; bd.style.display = IS.tot > 0 ? 'block' : 'none';
   const t = IS.tot == null ? 'Issues unavailable' : `Issues not closed: ${IS.tot}`; c.title = t; c.dataset.tip = t; c.setAttribute('aria-label', t); }
 window.PV_MEP = fetch('./api/me', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).catch(() => null); window.PV_MEP.then(m => { IS.own = !!(m && m.tenant && m.tenant.role == 'owner'); IS.adm = !!(m && m.tenant && ['owner', 'admin'].includes(m.tenant.role)); window.PV_ROLE = (m && m.tenant && m.tenant.role) || ''; if (window.PV_ROLE == 'owner' && m.edition != 'self') iapi('GET', './api/members').then(j => { window.PV_MEM = (j.members || []).filter(x => x.status != 'removed').map(x => x.email); }).catch(() => {}); if (ip.style.display == 'block') renderIP(); window.__pvHireVis && window.__pvHireVis(); window.__pvAddVis && window.__pvAddVis(); window.__pvPaintOwners && window.__pvPaintOwners(); }).catch(() => {});
+function openIssuesList() { try { hb(); } catch (er) {} ip.style.display = 'block'; IS.open = null; renderIP(); positionMenuPopup(ip, 'issChip'); loadIssues(); }
 function addIssChip() { const el = document.getElementById('metrics'); if (!el || document.getElementById('issChip')) return; const c = document.createElement('span'); c.id = 'issChip'; c.className = 'chip mchip'; c.style.cursor = 'pointer'; c.tabIndex = 0;
   c.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ISS_ICON}</svg><i class="ibd"></i>`; c.style.position = 'relative';
-  c.onclick = e => { e.stopPropagation(); const o = ip.style.display != 'block'; if (o) { try { hb(); } catch (er) {} ip.style.display = 'block'; IS.open = null; renderIP(); positionMenuPopup(ip, 'issChip'); loadIssues(); } else ip.style.display = 'none'; c.blur(); };
+  c.onclick = e => { e.stopPropagation(); const o = ip.style.display != 'block'; if (o) openIssuesList(); else ip.style.display = 'none'; c.blur(); };
   el.appendChild(c); issChipUpd(); }
 loadIssues(); setInterval(loadIssues, 60000);
 const loadMetrics = () => fetch('./api/metrics', { cache: 'no-store', credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).catch(() => null).then(m => { fillMetrics(m); MB.setPushed(m && m.pushed); addIssChip(); });
@@ -205,7 +208,7 @@ const officeBots = ROBOT_ROOM ? data.bots.filter(b => b.staffList?.length) : [];
 const officeOwner = officeOwnerFor(officeBots);
 const layout = ROBOT_ROOM ? robotLayout(officeBots.length - Number(!!officeOwner)) : null;
 function clampRoom() {
-  ctl.target.x = THREE.MathUtils.clamp(ctl.target.x,-12,12);
+  ctl.target.x = THREE.MathUtils.clamp(ctl.target.x,-(ROOM_HALF-.5),ROOM_HALF-.5);
   ctl.target.z = THREE.MathUtils.clamp(ctl.target.z,-8,layout.front);
   cam.position.y = Math.max(cam.position.y,2.4);
 }
@@ -217,7 +220,7 @@ const R = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'default' 
 const PRS = [2, 1.5, 1.25].concat(mobile ? [] : [1]).filter(x => x < Math.min(devicePixelRatio, 2)); PRS.unshift(Math.min(devicePixelRatio, 2)); let prI = 0; R.setPixelRatio(PRS[0]); R.setSize(innerWidth, innerHeight);
 R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap; if (REAL) { R.toneMapping = THREE.ACESFilmicToneMapping; R.toneMappingExposure = 1.0; } app.appendChild(R.domElement);
 const S = new THREE.Scene(); S.background = new THREE.Color('#8fd3f4'); S.fog = new THREE.Fog('#bfe6f7', 90, 200);
-const cam = new THREE.PerspectiveCamera(ROBOT_ROOM && !mobile ? 40 : 50, innerWidth / innerHeight, 0.1, 900);
+const cam = new THREE.PerspectiveCamera(ROBOT_ROOM && !mobile ? 26 : 50, innerWidth / innerHeight, 0.1, 900);
 const ctl = new OrbitControls(cam, R.domElement); ctl.enableDamping = true; ctl.maxPolarAngle = 1.32; ctl.minDistance = 8; ctl.maxDistance = 110; ctl.enablePan = true;
 if (ROBOT_ROOM) { ctl.minDistance = 4; ctl.maxPolarAngle = Math.PI / 2; }
 const HEMI = new THREE.HemisphereLight('#fff6e0', '#e8c890', 1.1); S.add(HEMI);
@@ -311,16 +314,34 @@ function personRobot(color, st, grey, seed) { const R = roboParts(), M = R.mat, 
   const antenna = add(head, new THREE.SphereGeometry(.052, 12, 8), new THREE.MeshBasicMaterial({color: statusCol[st] || '#66ddff'}), 0, 11, 0);
   [-6, 6].forEach(x => { const r = new THREE.Mesh(G.ring, seed?.owner ? M.ownerRing : M.ring); r.rotation.y = Math.PI / 2; r.position.set(x * PXU, 4 * PXU, 0); head.add(r); });  // headphone rings
   g.userData.blk = { rig, ll, rl, la, ra, head, ph: 0, sit: 0, w: 0 };
+  const cup = add(ra,new THREE.CylinderGeometry(.105,.085,.22,12),M.white,0,-11,0);
+  cup.rotation.x = Math.PI/2;
+  cup.visible = false;
+  g.userData.blk.cup = cup;
   g.userData.statusLight = antenna; S.add(g); return g; }
 window.__pvPersonRobot = personRobot;
-function blkAnim(o, t, dt) { const k = o.g.userData.blk; if (!k || !o.g.visible) return; const walking = !!o.target && !o.swim;
-  const sitting = !o.target && !o.swim && o.seated !== false && Math.hypot(o.g.position.x - o.home.x, o.g.position.z - o.home.z) < .3 && (!o.mode || o.mode == 'desk') && o.desk !== false;
+function blkAnim(o, t, dt) { const k = o.g.userData.blk; if (!k || !o.g.visible) return; const walking = !!o.trip?.step || (!!o.target && !o.swim);
+  const sitting = o.mode === 'chess' || o.mode === 'tv' || (!walking && !o.target && !o.swim && o.seated !== false && Math.hypot(o.g.position.x - o.home.x, o.g.position.z - o.home.z) < .3 && (!o.mode || o.mode == 'desk') && o.desk !== false);
   k.w += ((walking ? 1 : 0) - k.w) * Math.min(1, dt * 8); k.sit += ((sitting ? 1 : 0) - k.sit) * Math.min(1, dt * 5); if (walking) k.ph += dt * 9; const sw = Math.sin(k.ph) * .8 * k.w;
   const typ = k.sit * (o.b?.work?.state == 'working' && o.real ? 1 : 0), tp = Math.sin(t * 14 + o.phase) * .12 * typ;
   k.ll.rotation.x = sw * (1 - k.sit) - 1.45 * k.sit; k.rl.rotation.x = -sw * (1 - k.sit) - 1.45 * k.sit;
   k.la.rotation.x = -sw * (1 - k.sit) - 1.15 * k.sit + tp + Math.sin(t * 1.7 + o.phase) * .04 * (1 - k.w); k.ra.rotation.x = sw * (1 - k.sit) - 1.15 * k.sit - tp - Math.sin(t * 1.7 + o.phase) * .04 * (1 - k.w);
   k.la.rotation.z = .04 + .03 * Math.sin(t * 1.3 + o.phase) * (1 - k.w); k.ra.rotation.z = -k.la.rotation.z;
   k.head.rotation.x = .12 * k.sit + Math.sin(t * .9 + o.phase) * .04; k.head.rotation.y = Math.sin(t * .4 + o.phase * 2) * .25 * (1 - k.w) * (1 - typ * .7);
+  if (o.mode === 'coffee') {
+    k.ra.rotation.x = -1.25 - .8*Math.max(0,Math.sin(t*1.5+o.phase));
+  } else if (o.mode === 'chess') {
+    const reach = Math.max(0,Math.sin(t*1.3+o.phase))**6;
+    k.head.rotation.x += .28;
+    k.ra.rotation.x -= .48*reach;
+    k.rig.rotation.x = .15*reach;
+  } else if (o.mode === 'foosball') {
+    k.la.rotation.x = -.88 + .055*Math.sin(t*6);
+    k.ra.rotation.x = -.88 - .055*Math.sin(t*6);
+    k.la.rotation.z = k.ra.rotation.z = 0;
+  } else if (o.mode === 'tv') k.head.rotation.x -= .44;
+  if (o.mode !== 'chess') k.rig.rotation.x = 0;
+  if (k.cup) k.cup.visible = o.mode === 'coffee';
   k.rig.position.y = -.12 * k.sit + Math.abs(Math.sin(k.ph)) * .04 * k.w; k.rig.position.z = -.12 * k.sit; }
 const ENV0 = S.children.length; // v86: outdoor beach/jungle environment starts here (replaced for non-beach styles)
 // sky dome
@@ -431,6 +452,7 @@ loadWiring();
 const slots = [[-30, -18], [-15, -18], [15, -18], [30, -18], [-30, -6], [-15, -6], [15, -6], [30, -6]];
 const BEACH_IDS = ['astro', 'astro-coder', 'astro-meta']; const inBeach = b => false; /* v97: no per-tenant/bot beach-camp layout; every tenant uses the standard office */ const MAIN = data.bots.filter(b => !inBeach(b)), BEACHB = data.bots.filter(inBeach), ASTRO = BEACHB[0]; const BEACH = !MAIN.length && BEACHB.length > 0; const shortN = b => String(b.name).split(/[·•]/).pop().trim();
 const ROOMS = departmentRooms(MAIN);
+let issuesBoard, tickBreaks;
 let dummyN = 0; const staff = []; const pickables = []; const depts = [];
 const grokTex = new THREE.TextureLoader().load('./assets/grok-logo.png'); grokTex.colorSpace = THREE.SRGBColorSpace; grokTex.anisotropy = ANI;
 const grokMat = new THREE.SpriteMaterial({ map: grokTex, transparent: true, depthWrite: false });
@@ -626,7 +648,7 @@ if (BEACH) {} else if (WS == 'room') {
   S.fog = null;
   const depth = layout.front + 8;
   const center = depth/2 - 8;
-  box(25,.1,depth+2,'#b3bdec',0,.05,center+1);
+  box(ROOM_HALF*2,.4,depth,'#929ac2',0,-.1,center);
   sun.intensity = .85;
   HEMI.intensity = 1.75;
   S.background = new THREE.Color('#102044');
@@ -675,6 +697,7 @@ if (BEACH) {} else if (WS == 'room') {
   robotDesk(...ownerSeat,true);
   staffSeats.forEach(([x,z]) => robotDesk(x,z));
   rebuildDepartmentRooms = () => {
+    tickBreaks = createBreaks(layout);
     let next = 0;
     ROOMS.forEach((b,i) => {
       let first = true;
@@ -689,7 +712,10 @@ if (BEACH) {} else if (WS == 'room') {
           officeRooms.push({x,z,row:i}); depts.push({b,x,z});
           first = false;
         }
-        mkStaff(s._bot,s,k,true,x,z);
+        const robot = mkStaff(s._bot,s,k,true,x,z);
+        robot.trip = null;
+        robot.mode = 'desk';
+        robot.g.position.y = .14;
       });
     });
   };
@@ -700,18 +726,18 @@ if (BEACH) {} else if (WS == 'room') {
   // decoration, as in the picture: city window, progress board, sign, bookshelves, lamp, rug, sofa, plants
   const cv = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
   const screen = (w, h, x, y, z, rotY, tex) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true })); m.position.set(x, y, z); m.rotation.y = rotY; S.add(m); return m; };
-  // A continuous skyline behind the window mullions.
-  screen(25,9,0,4.5,-8,0,cv(3600,1350,paintWall));
-  soft(S,7.7,.14,.56,'#f8bf90',7.45,3.12,-7.68);
-  for (const start of [4.65,7.1]) {
+  furnishOffice({S,box,cyl,soft,screen,cv,front:layout.front});
+  screen(ROOM_HALF*2,9,0,4.5,-8,0,cv(Math.round(ROOM_HALF*2*150),1350,paintWall));
+  soft(S,7.7,.14,.56,'#f8bf90',9.1,3.12,-7.68);
+  for (const start of [6,8.4]) {
     for (let i=0;i<5;i++) {
       soft(S,.19,.76,.32,i%2?'#a9b8eb':'#eef1ff',start+i*.23,3.57,-7.6,.02).rotation.z=i===4?-.24:0;
     }
   }
-  cyl(.3,.23,.42,'#faf6ff',10.1,3.4,-7.55,S,20);
+  cyl(.3,.23,.42,'#faf6ff',11.6,3.4,-7.55,S,20);
   for (let i=0;i<15;i++) {
     const a=i*2.4;
-    const leaf=soft(S,.23,.58,.19,i%2?'#7cc940':'#408722',10.1+.42*Math.cos(a),3.75-.035*i,-7.45+.25*Math.sin(a),.09);
+    const leaf=soft(S,.23,.58,.19,i%2?'#7cc940':'#408722',11.6+.42*Math.cos(a),3.75-.035*i,-7.45+.25*Math.sin(a),.09);
     leaf.rotation.z=a;
   }
   const city = cv(2048,832,(g,w,h) => {
@@ -734,10 +760,10 @@ if (BEACH) {} else if (WS == 'room') {
   });
   const windows = new THREE.Group();
   S.add(windows);
-  windows.add(screen(depth,8,-12.45,4,center,Math.PI/2,city));
+  windows.add(screen(depth,8,-ROOM_HALF+.05,4,center,Math.PI/2,city));
   const panes = Math.ceil(depth/4);
-  for (let i=0;i<=panes;i++) box(.18,8,.18,'#182d61',-12.36,4,-8+i*depth/panes,windows);
-  for (const y of [.35,7.9]) box(.2,.17,depth,'#182d61',-12.36,y,center,windows);
+  for (let i=0;i<=panes;i++) box(.18,8,.18,'#182d61',-ROOM_HALF+.14,4,-8+i*depth/panes,windows);
+  for (const y of [.35,7.9]) box(.2,.17,depth,'#182d61',-ROOM_HALF+.14,y,center,windows);
 
   // Keep the right wall opaque independently of the glass opacity control.
   const navy = cv(16,900,(g,w,h) => {
@@ -750,24 +776,24 @@ if (BEACH) {} else if (WS == 'room') {
     g.shadowColor = '#ff9c45';
     g.shadowBlur = 32;
     g.fillStyle = '#ffebc6';
-    g.fillRect(-64,144,w+128,6);
+    g.fillRect(-64,40,w+128,6);
   });
   const edge = new THREE.MeshBasicMaterial({color:'#14244b'});
   const inner = new THREE.MeshBasicMaterial({map:navy});
   const rightWall = new THREE.Mesh(new THREE.BoxGeometry(.5,9,depth), [edge,inner,edge,edge,edge,edge]);
-  rightWall.position.set(12.75,4.5,center);
+  rightWall.position.set(ROOM_HALF+.25,4.5,center);
   S.add(rightWall);
   // Hide the entire slab, including its edges, from outside the room.
   const innerX = rightWall.position.x - rightWall.geometry.parameters.width / 2;
   const syncWall = () => {
     rightWall.visible = cam.position.x < innerX;
-    windows.visible = cam.position.x > -12.36;
+    windows.visible = cam.position.x > -ROOM_HALF+.14;
   };
   ctl.addEventListener("change", syncWall);
   syncWall();
   // the board shows the workspace's 5 most recent Issues (live: redrawn when the Issues load)
   const bc = document.createElement('canvas'); bc.width = 512; bc.height = 300; const bt = new THREE.CanvasTexture(bc); bt.colorSpace = THREE.SRGBColorSpace;
-  screen(7.2,4.22,-7.35,5.08,-7.92,0,bt);
+  issuesBoard = screen(9.6,5.62,-10.6,5.08,-7.92,0,bt);
   const drawBoard = () => {
     const g = bc.getContext('2d'), recent = (IS.list || []).slice(0,5);
     const done = d => ['approved','closed'].includes(d.status);
@@ -803,8 +829,8 @@ if (BEACH) {} else if (WS == 'room') {
   const neonCv = document.createElement('canvas'); neonCv.width = 768; neonCv.height = 300; const neonTex = new THREE.CanvasTexture(neonCv); neonTex.colorSpace = THREE.SRGBColorSpace;
   { const g = neonCv.getContext('2d'); g.shadowColor = '#4fd0ff'; g.shadowBlur = 30; g.textAlign = 'center'; g.fillStyle = '#d4f5ff'; g.font = 'bold 84px system-ui'; g.fillText('Palverse', 384, 230); g.fillStyle = '#5fd0ff'; g.font = '44px system-ui'; g.fillText('AI Team Office', 384, 292); neonTex.needsUpdate = true; }
   { const logo = new Image(); logo.onload = () => { const g = neonCv.getContext('2d'); g.shadowColor = '#4fd0ff'; g.shadowBlur = 24; g.drawImage(logo, 384 - 70, 8, 140, 140); neonTex.needsUpdate = true; }; logo.src = './brand/palverse-logo-512.webp'; }
-  screen(8.5,3.55,0,5.03,-7.91,0,neonTex).material.depthWrite = false;
-  [[-2.48,-6.55],[2.48,-6.55],[-11.65,layout.front-.55],[11.65,layout.front-.55]].forEach(([x,z]) => {
+  screen(9,3.8,-2,5.03,-7.91,0,neonTex).material.depthWrite = false;
+  [[14.4,-6.55],[-(ROOM_HALF-.85),layout.front-.55],[ROOM_HALF-.85,layout.front-.55]].forEach(([x,z]) => {
     cyl(.36,.28,.65,'#eff1ff',x,.42,z,S,24);
     for(let i=0;i<10;i++) {
       const a=i*2.4, r=.24+(i%3)*.11;
@@ -813,7 +839,6 @@ if (BEACH) {} else if (WS == 'room') {
       leaf.rotation.set(.6,a,0,'YXZ');
     }
   });
-  idleSpots = {};  // the Robot staff do not wander: they go back to their desks and sit there
 } else if (WS == 'office') {
   box(56, .1, 40, THP.fl, 0, .05, -2); // floor
   box(56.4, 3.4, .3, THP.wl, 0, 1.7, -22.1); box(.3, 3.4, 40, THP.wl, -28.1, 1.7, -2); box(.3, 3.4, 40, THP.wl, 28.1, 1.7, -2);
@@ -1069,10 +1094,49 @@ function deptPopup(b) {
   dpop.style.display = 'block'; pop.style.display = 'none'; }
 dpop.addEventListener('click', e => { if (e.target.dataset.deptPerson) { const o = staff.find(o => o.real && o.b.id == e.target.dataset.deptPerson); if (o) { dpop.style.display = 'none'; showPersonPop(o); } return; } if (e.target.dataset.x != null) dpop.style.display = 'none'; });
 document.addEventListener('pointerdown', e => { if (dpop.style.display == 'block' && !dpop.contains(e.target) && !e.target.closest('.card')) dpop.style.display = 'none'; });
-R.domElement.addEventListener('click', e => { mouse.set(e.clientX / innerWidth * 2 - 1, -e.clientY / innerHeight * 2 + 1); ray.setFromCamera(mouse, cam);
-  { const dm = []; S.traverse(m => { if (m.isMesh && m.visible && m.material && m.material.userData && m.material.userData.dept) dm.push(m); }); const dh = ray.intersectObjects(dm, false)[0], sh = ray.intersectObjects(pickables, true)[0];
-    if (dh && (!sh || dh.distance <= sh.distance)) { deptPopup(dh.object.material.userData.dept); return; } }
-  const h = ray.intersectObjects(pickables, true)[0]; if (!h) { pop.style.display = 'none'; POPO = null; return; } showPersonPop(h.object.userData.o); });
+function pointAtScene(e) {
+  const rect = R.domElement.getBoundingClientRect();
+  mouse.set((e.clientX-rect.left)/rect.width*2-1, 1-(e.clientY-rect.top)/rect.height*2);
+  ray.setFromCamera(mouse, cam);
+}
+let boardPress = null;
+R.domElement.addEventListener('pointerdown', e => {
+  boardPress = null;
+  if (!issuesBoard || !e.isPrimary || e.button !== 0) return;
+  pointAtScene(e);
+  if (ray.intersectObject(issuesBoard, false).length) boardPress = [e.clientX,e.clientY];
+});
+function movedOffPress(e) {
+  return boardPress && Math.hypot(e.clientX-boardPress[0],e.clientY-boardPress[1]) > 6;
+}
+R.domElement.addEventListener('pointercancel', () => { boardPress = null; });
+R.domElement.addEventListener('pointermove', e => {
+  if (!issuesBoard) return;
+  if (movedOffPress(e)) boardPress = null;
+  if (e.buttons || e.pointerType === 'touch') return;
+  pointAtScene(e);
+  const board = ray.intersectObject(issuesBoard, false)[0];
+  const person = board && ray.intersectObjects(pickables, true)[0];
+  R.domElement.style.cursor = board && (!person || board.distance < person.distance) ? 'pointer' : '';
+});
+R.domElement.addEventListener('click', e => {
+  const tappedBoard = boardPress && !movedOffPress(e);
+  boardPress = null;
+  pointAtScene(e);
+  const dm = [];
+  S.traverse(m => { if (m.isMesh && m.visible && m.material?.userData?.dept) dm.push(m); });
+  const dh = ray.intersectObjects(dm, false)[0], h = ray.intersectObjects(pickables, true)[0];
+  const board = tappedBoard && ray.intersectObject(issuesBoard, false)[0];
+  if (board && (!h || board.distance < h.distance) && (!dh || board.distance < dh.distance)) {
+    pop.style.display = 'none';
+    POPO = null;
+    openIssuesList();
+    return;
+  }
+  if (dh && (!h || dh.distance <= h.distance)) { deptPopup(dh.object.material.userData.dept); return; }
+  if (!h) { pop.style.display = 'none'; POPO = null; return; }
+  showPersonPop(h.object.userData.o);
+});
 const T = data.totals;
 // name cards
 const cardHTML = b => { if (b.department) { const members = [...new Set(b.staffList.map(s => s._bot))]; return `<b>${esc(b.department.name)}</b><br>${members.length} staff`; } b = b.staffList?.[0]?._bot || b; return `<b>${esc(b.name)}</b><br><span style="color:${statusCol[b.status]}">●</span> ${stL(b.status)} · ${b.tasks} tasks · ${b.messages} msgs`; };
@@ -1107,7 +1171,7 @@ function updateDepartmentScene() {
   groupStaffRows();
 }
 hooks.activity = d => { setTimeout(() => window.assignSeats && WS == 'room' && assignSeats(), 0); if (d.bots.some(n => n.name && B[n.id] && B[n.id].name !== n.name) && !window.__nmReload) { window.__nmReload = 1; setTimeout(() => location.reload(), 500); } if (!window.__cnReload && d.bots.some(n => !B[n.id])) { window.__cnReload = 1; setTimeout(() => location.reload(), 800); } d.bots.forEach(n => { const b = B[n.id]; if (!b) return; Object.assign(b, { work: n.work, connected: n.connected, last_seen: n.last_seen, department: n.department, status: n.status, tasks: n.tasks, messages: n.messages, alertsToday: n.alertsToday, last: n.last }); });
-  staff.forEach(o => { if (o.real && o.workState != o.b.work?.state) { o.workState = o.b.work?.state; o.mode = null; o.swim = false; o.target = null; o.path = null; if (o.workState == 'working') setDest(o, o.home.clone()); } });
+  if (!tickBreaks) staff.forEach(o => { if (o.real && o.workState != o.b.work?.state) { o.workState = o.b.work?.state; o.mode = null; o.swim = false; o.target = null; o.path = null; if (o.workState == 'working') setDest(o, o.home.clone()); } });
   updateDepartmentScene();
   cards.forEach(c => c.d.innerHTML = cardHTML(c.b)); staff.forEach(o => o.dot.material.color.set(statusCol[o.b.status] || '#fff')); };
 // speech bubbles
@@ -1130,7 +1194,7 @@ function speak(o, text, type, ms = 12000) { if (o.b.status == 'inactive') return
 hooks.chat = m => { const b = B[m.bot]; if (!b) return; const o = staff.find(x => x.b === b && x.real); if (o) speak(o, m.text.length > 160 ? m.text.slice(0, 157) + '…' : m.text, 'message', 12000); };
 hooks.event = ev => { const b = B[ev.bot]; if (!b) return; const mine = staff.filter(o => o.b === b);
   const o = mine.find(x => ev.staff && x.s.name.toLowerCase().startsWith(String(ev.staff).toLowerCase())) || mine[0];
-  if (b.work?.state == 'working') mine.forEach(m => { m.mode = null; setDest(m, m.home.clone()); m.swim = false; });
+  if (!tickBreaks && b.work?.state == 'working') mine.forEach(m => { m.mode = null; setDest(m, m.home.clone()); m.swim = false; });
   if (o && o.real) speak(o, ev.text || ev.type, ev.type);
   hooks.activity({ bots: [b] }); };
 data.bots.forEach(b => { const l = b.last; const age = l ? Date.now() - new Date(l.ts) : 1e9; if (age < 12000) { const o = staff.find(x => x.b.id === b.id && x.real); o && speak(o, l.text || l.type, l.type, 12000 - age); } });
@@ -1155,7 +1219,9 @@ function frameOffice() {
   setView('overview');
 }
 if (ROBOT_ROOM) frameOffice();
-function focusBot(id) { const b = B[id]; if (!b || !b.pos3) return; cam.position.set(b.pos3[0] + 2, 3.1, b.pos3[1] + 10); ctl.target.set(b.pos3[0], 1.8, b.pos3[1]); ctl.update(); ctl.target.y = 1.8; }
+function focusBot(id) { const b = B[id]; if (!b || !b.pos3) return; const p = staff.find(o => o.b === b && o.real)?.g.position;
+  const [x,z] = p ? [p.x,p.z] : b.pos3;
+  cam.position.set(x + 2, 3.1, z + 10); ctl.target.set(x, 1.8, z); ctl.update(); ctl.target.y = 1.8; }
 const fh = () => { const m = /focus=(\w+)/.exec(location.hash); if (m) focusBot(m[1]); }; addEventListener('hashchange', fh); fh();
 const onRs = () => { const w = document.documentElement.clientWidth || innerWidth, h = innerHeight; const resized = cam.aspect !== w/h; cam.aspect = w / h; if (ROBOT_ROOM && resized) frameOffice(); cam.updateProjectionMatrix(); R.setSize(w, h); }; addEventListener('resize', onRs); addEventListener('orientationchange', () => setTimeout(onRs, 300)); visualViewport && visualViewport.addEventListener('resize', onRs);
 // staff panel + follow
@@ -1339,10 +1405,12 @@ if (RS || BEACH) fetch('./api/me', { credentials: 'same-origin' }).then(r => r.o
   const base = fg.attributes.position.array.slice(), pa = fg.attributes.position.array;
   FLAGT = t => { for (let i = 0; i < pa.length; i += 3) { const x = base[i], y = base[i + 1], k = x / FW; pa[i + 2] = (Math.sin(x * 1.6 - t * 3.2) * .28 + Math.sin(y * 1.3 + x * .7 - t * 2.1) * .07) * k; pa[i + 1] = y - k * k * .12; } fg.attributes.position.needsUpdate = true; fg.computeVertexNormals(); g.rotation.y = Math.sin(t * .3) * .08; };
 }).catch(() => {});
-R.setAnimationLoop(() => { const dt = Math.min(clk.getDelta(), .05), t = clk.elapsedTime; gridDbgTick(t); if (!NAV.built && fr > 2) { navBuild(); if (localStorage.getItem('pv-griddbg') == '1') gridDbg(true); staff.forEach(o => { if (o.target) setDest(o, o.path && o.path.length ? o.path[o.path.length - 1] : o.target); }); } if (FLAGT) FLAGT(t); if (!F) { ctl.target.x = THREE.MathUtils.clamp(ctl.target.x, -45, 45); ctl.target.z = THREE.MathUtils.clamp(ctl.target.z, -35, 35); ctl.target.y = THREE.MathUtils.clamp(ctl.target.y, 0, 2); }
+R.setAnimationLoop(() => { const dt = Math.min(clk.getDelta(), .05), t = clk.elapsedTime; gridDbgTick(t); if (!tickBreaks && !NAV.built && fr > 2) { navBuild(); if (localStorage.getItem('pv-griddbg') == '1') gridDbg(true); staff.forEach(o => { if (o.target) setDest(o, o.path && o.path.length ? o.path[o.path.length - 1] : o.target); }); } if (FLAGT) FLAGT(t); if (!F) { ctl.target.x = THREE.MathUtils.clamp(ctl.target.x, -45, 45); ctl.target.z = THREE.MathUtils.clamp(ctl.target.z, -35, 35); ctl.target.y = THREE.MathUtils.clamp(ctl.target.y, 0, 2); }
   const p = wg.attributes.position.array; for (let i = 0; i < p.length; i += 3) p[i + 2] = Math.sin(p[i] * .15 + t * 1.2) * .25 + Math.cos(p[i + 1] * .3 + t) * .15 * (p[i+1] > 150 ? 1 : .5); wg.attributes.position.needsUpdate = true;
   foam.material.opacity = .4 + Math.sin(t * 1.2) * .25; if (fire) { fire.scale.y = 1 + Math.sin(t * 13) * .15; fl.intensity = 7 + Math.sin(t * 17) * 1.5; }
-  staff.forEach(o => { o.g.visible = match(o); o.t -= dt; o.g.position.y -= o.gyA || 0; { const gq = isGhost(o); if (o.gl !== gq) ghostLook(o, gq); } if (NAV.built) { if (!NAV.occ) NAV.occ = new Int16Array(NAV.W * NAV.H); const me = o.ix || (o.ix = staff.indexOf(o) + 1), O = NAV.occ, on = o.g.visible && !isGhost(o) && !o.swim, kc = on ? navK(o.g.position.x, o.g.position.z) : -1; // v66: cell occupancy
+  staff.forEach(o => { o.g.visible = match(o); o.t -= dt; o.g.position.y -= o.gyA || 0; { const gq = isGhost(o); if (o.gl !== gq) ghostLook(o, gq); }
+    if (tickBreaks) { tickBreaks(o,dt,t); return; }
+    if (NAV.built) { if (!NAV.occ) NAV.occ = new Int16Array(NAV.W * NAV.H); const me = o.ix || (o.ix = staff.indexOf(o) + 1), O = NAV.occ, on = o.g.visible && !isGhost(o) && !o.swim, kc = on ? navK(o.g.position.x, o.g.position.z) : -1; // v66: cell occupancy
       if (o.kc !== kc) { if (o.kc >= 0 && O[o.kc] == me) O[o.kc] = 0; o.kc = kc; } if (kc >= 0 && !O[kc]) O[kc] = me; if (o.kn >= 0 && (!o.target || o.kn == kc || !on)) { if (O[o.kn] == me && o.kn != kc) O[o.kn] = 0; o.kn = -1; } } if (o.dot.material === o.dot.material) {}
     const idle = o.b.work?.state == 'idle';
     const pat = o.patrol !== undefined, busy = o.b.work?.state == 'working';
@@ -1399,7 +1467,6 @@ R.setAnimationLoop(() => { const dt = Math.min(clk.getDelta(), .05), t = clk.ela
     d.style.display = vis ? 'block' : 'none'; d.style.left = (v.x * .5 + .5) * innerWidth + 'px'; let ty = (-v.y * .5 + .5) * innerHeight; if (bTop[b.id] != null) ty = Math.min(ty, bTop[b.id] - 4); if (vis) ty = Math.max(ty, barEl.getBoundingClientRect().bottom + d.offsetHeight + 4); d.style.top = ty + 'px'; });
   if (F) { v.subVectors(F.g.position, lastF); v.y = 0; cam.position.add(v); ctl.target.add(v); lastF.copy(F.g.position); }
   if (ROBOT_ROOM) clampRoom();
-  if (ROBOT_ROOM) staff.forEach(o => { if (!o.target) { o.g.position.x = o.home.x; o.g.position.z = o.home.z; o.g.rotation.y = 0; } });  // the Robot staff stay in their seats
   ctl.update();
   if (ROBOT_ROOM) clampRoom();
   if (fr % 15 == 0) { rows.forEach(x => { const a = staffStatusHTML(x.o); if (x.a.dataset.statusHTML != a) { x.a.dataset.statusHTML = a; x.a.innerHTML = a; x.a.title = (x.o.b.work?.reason || '') + (x.o.b.work?.connection ? ' · Agent: ' + x.o.b.work.connection : ''); x.a.style.color = statusCol[x.o.b.status] || '#bbb'; } }); if (F) fol.firstChild.innerHTML = `<b style="color:${F.real ? F.b.color : '#aaa'}">${esc(F.label)}</b> · ${actOf(F)}`; }
@@ -1577,8 +1644,10 @@ function pvEarly() { let P = document.getElementById('eaP'); if (!P) { P = docum
   load(); })();
 // v222: one popup colour theme (the chat's slate): theme variables are redefined inside every popup, so panels, inputs and cards follow;
 // popups with their own navy/white background get the slate background, a soft border and round corners. Added last so it wins.
-{ const P = '#trp,#rap,#swp,#pvm,#ip,#feed,#chatp,#mk,#sbp,#insp,#vmp,#bilp,#usgp,#vlt,#pvup,#mp,#eaP,#pfP,#depP,#dpop,#cnp,#chp,#mlp,#mcP,#pvkmPop,#pop,#dispP,#wsP,#stP,#sp,#rf,#wzO';
-  const B = '#trp .window,#rap .window,#swp .window,#pvm .w,#ip,#feed.pvpop,#chatp,#mk>.w,#sbp>.w,#insp>.w,#vmp>.w,#vlt>.w,#chp>.w,#mlp>.w,#mcP>.w,#pvup .b,#mp,#dpop,#cnp,#pop,#pvkmPop,#wsP,#eaP .m,#rf';
+{
+  const PLUS = ['', ''];
+  const P = PLUS[0] + '#trp,#rap,#swp,#pvm,#ip,#feed,#chatp,#mk,#sbp,#insp,#vmp,#bilp,#usgp,#vlt,#pvup,#mp,#eaP,#pfP,#depP,#dpop,#cnp,#chp,#mlp,#mcP,#pvkmPop,#pop,#dispP,#wsP,#stP,#sp,#rf,#wzO';
+  const B = PLUS[1] + '#trp .window,#rap .window,#swp .window,#pvm .w,#ip,#feed.pvpop,#chatp,#mk>.w,#sbp>.w,#insp>.w,#vmp>.w,#vlt>.w,#chp>.w,#mlp>.w,#mcP>.w,#pvup .b,#mp,#dpop,#cnp,#pop,#pvkmPop,#wsP,#eaP .m,#rf';
   const c = document.createElement('style'); c.id = 'pvtheme';
   c.textContent = `:is(${P}){--pv-bg:#121a2c;--pv-bg2:#121a2c;--pv-panel:#232d45;--pv-panel2:#1a2337;--pv-muted:#2b3650;--pv-sub:#9fb0cc}`
     + `:is(${B}){background:#121a2c!important;border:1px solid #ffffff1a!important;border-radius:14px!important;box-shadow:0 12px 40px #0009}`

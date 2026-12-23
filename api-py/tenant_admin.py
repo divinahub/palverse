@@ -16,6 +16,7 @@ FREE_PERMS = {'hire': {'videomaker': False, 'transcripts': False}, 'brains': {'c
 SKILL_GATES = {'remote-chrome': ('brains', 'chrome'), 'browser': ('brains', 'chrome'),
                'video-maker': ('hire', 'videomaker'), 'images': ('hire', 'videomaker'), 'speech': ('hire', 'videomaker'),
                'transcriber': ('hire', 'transcripts')}
+PACKAGES = ()
 def skill_ok(p, sid):
     g = SKILL_GATES.get(sid)
     return not g or bool((p.get(g[0]) or {}).get(g[1]))
@@ -40,6 +41,7 @@ PLAN_UNLIMITED = 'unlimited'
 def catalog():
     return {'hire': [{'id': k, 'label': v} for k, v in HIRES], 'channels': [{'id': k, 'label': v} for k, v in CHANNELS],
             'brains': [{'id': k, 'label': v} for k, v in BRAINS], 'computers': [{'id': k, 'label': v} for k, v in COMPUTERS],
+            'packages': [{'id': k, 'label': v} for k, v in PACKAGES],
             'shell_groups': [{'id': g, 'label': l, 'commands': list(c)} for g, l, c in SHELL_GROUPS]}
 
 
@@ -54,6 +56,7 @@ def effective(saved, exempt):
             'channels': pick('channels', CHANNELS, lambda k: k == 'telegram' or exempt),  # before the console: other channels were ours only
             'brains': pick('brains', BRAINS, lambda k: True),
             'computers': pick('computers', COMPUTERS, lambda k: False),  # every workspace, ours included
+            'packages': pick('packages', PACKAGES, lambda k: exempt),  # granted in the console; our own workspaces have them
             'shell': {'mode': mode, 'commands': cmds if mode == 'list' else []},
             'sandbox': not exempt}  # customer workspaces' agent turns run in a sandbox on the agent host; ours on the host itself
 
@@ -62,7 +65,7 @@ def clean(body):
     """A console save -> what is stored (unknown keys dropped, Shell commands checked)."""
     if not isinstance(body, dict): raise ValueError('Send the permissions as an object.')
     out = {}
-    for sec, keys in (('hire', HIRES), ('channels', CHANNELS), ('brains', BRAINS), ('computers', COMPUTERS)):
+    for sec, keys in (('hire', HIRES), ('channels', CHANNELS), ('brains', BRAINS), ('computers', COMPUTERS), ('packages', PACKAGES)):
         v = body.get(sec)
         if isinstance(v, dict): out[sec] = {k: bool(v[k]) for k, _ in keys if k in v}
     sh = body.get('shell')

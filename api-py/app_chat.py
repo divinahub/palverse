@@ -68,13 +68,16 @@ async def api(A, req, path, method, email, tenant, role):
         text, show = (str(o.get('text') or '').strip() if isinstance(o, dict) else ''), True
         if not text or len(text) > 8000: return A.J(400, {'error': 'Write a message (up to 8,000 characters).'})
     else: return A.J(404, {'error': 'Not found.'})
+    job = show and text != '/cancel' and await SW.waiting_job(A, wire['id'], chat_id)  # the reply goes to a background job's question
+    if job and job['ask'].get('secret'): show_text = '•••• (sent to the job)'  # a password or code never stays in the chat
+    else: show_text = text
     mm = await A.db.memberships.find_one({'tenant_id': tenant, 'email': email}) or {}
     who = {'id': email, 'name': (mm.get('name') or email.split('@')[0])[:60]}
     # the chat, paired by this person (their role in it comes from the workspace, as for a Telegram chat they linked)
     await SW.C(A).update_one({'wid': wire['id'], 'chat_id': chat_id}, {
         '$setOnInsert': {'tenant_id': tenant, 'staff': staff, 'title': 'Palverse chat', 'paired_by': email, 'paired_at': now_ms(), 'state': {}, 'busy': False},
         '$set': {'user': who, 'last_at': now_ms(), **({'app_log': []} if text == '/new' else {})},
-        **({'$push': {'app_log': {'$each': [{'r': 'user', 'by': who['name'], 't': text, 'ts': now_ms()}], '$slice': -SW.APP_LOG_KEEP}}} if show else {})}, upsert=True)
+        **({'$push': {'app_log': {'$each': [{'r': 'user', 'by': who['name'], 't': show_text, 'ts': now_ms()}], '$slice': -SW.APP_LOG_KEEP}}} if show else {})}, upsert=True)
     msg = SW.Inbound(chat_id, text, who, 'Palverse chat', 'private')
     asyncio.create_task(SW.safe_inbound(A, SW.app_wire(wire), msg))  # replies arrive in app_log (staff_wiring.AppChat)
     return A.J(202, {'ok': True})

@@ -40,6 +40,7 @@ function detailHTML() {
     return `<div class="grp"><label class="ck"><input type="checkbox" data-group="${esc(g.id)}"${st === 'all' ? ' checked' : ''}${st === 'some' ? ' data-some' : ''}> <b>${esc(g.label)}</b></label>
       <div class="cmds">${g.commands.map(x => `<label class="ck"><input type="checkbox" data-cmd="${esc(x)}"${sh.commands.includes(x) ? ' checked' : ''}> <code>${esc(x)}</code></label>`).join('')}</div></div>`; }).join('');
   const known = new Set(c.shell_groups.flatMap(g => g.commands)), extra = sh.commands.filter(x => !known.has(x));
+  const pk = '';
   const del = '';
   return `${S.msg ? `<div class="msg ${S.msg.ok ? 'ok' : 'err'}" role="status">${esc(S.msg.text)}</div>` : ''}
   <h3 style="margin:0 0 4px">${esc(t.name)} <small class="mu">${esc(t.id)}</small></h3>
@@ -61,6 +62,7 @@ function detailHTML() {
     <p class="mu" style="margin:10px 0 4px">Channels</p><div>${c.channels.map(x => ck('channels', x.id, x.label, P.channels[x.id])).join('')}</div>
     <p class="mu" style="margin:10px 0 4px">Brains &amp; tools</p><div>${c.brains.map(x => ck('brains', x.id, x.label, P.brains[x.id])).join('')}</div>
     ${c.computers ? `<p class="mu" style="margin:10px 0 4px">Computers: the owner's own use of paired computers (off by default)</p><div>${c.computers.map(x => ck('computers', x.id, x.label, P.computers?.[x.id])).join('')}</div>` : ''}
+    ${pk}
     <p class="mu" style="margin:10px 0 4px">Shell on the agent host</p>
     <div>${[['off', 'Off'], ['list', 'Only chosen commands'], ['full', 'Full shell (root)']].map(([m, l]) => `<label class="ck"><input type="radio" name="shmode" value="${m}"${sh.mode === m ? ' checked' : ''}> ${l}</label>`).join('')}</div>
     ${sh.mode === 'full' ? '<p class="msg err" style="margin:8px 0">Full shell is root on the shared agent host: this workspace\'s agents could read other workspaces\' files and our server setup.</p>' : ''}

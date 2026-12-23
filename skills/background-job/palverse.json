@@ -1,0 +1,10 @@
+{
+  "label": "Background jobs",
+  "category": "Productivity",
+  "summary": "run long commands (video renders, big builds) after the turn; the chat hears when they finish",
+  "risk": "low",
+  "help": "A command that takes longer than a turn may last (15 minutes) runs in its own sandbox after the turn, up to 3 hours. It can only run what the agent's other tools already allow, and gets no logins or keys. Palverse messages the chat when it ends.",
+  "agent_only": true,
+  "tools": ["Bash"],
+  "allow": ["Bash(python3 {dir}/job.py:*)"]
+}

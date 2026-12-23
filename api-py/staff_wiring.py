@@ -91,6 +91,7 @@ class TelegramBot:
             {'command': 'new', 'description': 'Start a new conversation'}, {'command': 'stop', 'description': 'Stop the current work'},
             {'command': 'footer', 'description': 'Brain, time and tokens for all agents: /footer on or /footer off'},
             {'command': 'status', 'description': 'What is connected'},
+            {'command': 'jobs', 'description': 'Background jobs (long renders) in this chat'},
             {'command': 'brains', 'description': 'Brains (owner): list, switch, add, check, reconnect, delete'},
             {'command': 'help', 'description': 'How to use this bot'}]})
         except WiringError: pass
@@ -406,6 +407,7 @@ class SessionBrain(CLIBrain):
             s = d['session']
             if s['status'] != 'running':
                 state.pop('running', None)
+                if s.get('jobs'): await watch_jobs(A, ctx, s['jobs'])  # background jobs it started: the chat hears when they end (jobs_watch)
                 if s['status'] == 'idle':
                     ctx['screenshot'] = d.get('screenshot')  # last remote Chrome screenshot Claude took this turn
                     ctx['out_files'] = [f for f in d.get('files') or [] if isinstance(f, dict) and isinstance(f.get('name'), str) and isinstance(f.get('data'), str)][:4]
@@ -1146,6 +1148,8 @@ async def inbound(A, wire, msg):
     if not conv:
         return await say('🔒 This bot is private. To link this chat, ask the workspace owner for a link code and send: /start <code>')
     if not wire.get('enabled', True): return await say(f'⏸ {name} is paused in Palverse.')
+    if (not cmd or cmd == '/cancel') and (job := await waiting_job(A, wire['id'], msg.chat_id)):  # a background job asked: the reply is its answer
+        return await say(await job_answer(A, wire, ch, msg, job, cancel=cmd == '/cancel'))
     if not cmd and (conv.get('iss_reopen') or conv.get('iss_exec')):  # instructions after ▶️ Execute, the reason after 🔁 Re-open (agent_issues.chat_reply)
         import agent_issues as AIS
         if (reply := await AIS.chat_reply(A, wire, conv, msg)): return await say(reply)
@@ -1173,7 +1177,8 @@ async def inbound(A, wire, msg):
     ctx = await context(A, wire, conv, msg)
     if cmd in ('/help', '/start'):
         return await say(f'You are talking to {name} ({br.label if br else "no brain yet"}).\n'
-                         '• Just type a message to give it work.\n• /new — start a new conversation\n• /stop — stop the current work\n• /status — what is connected'
+                         '• Just type a message to give it work.\n• /new — start a new conversation\n• /stop — stop the current work (and its background jobs)\n• /status — what is connected'
+                         '\n• /jobs — its background jobs in this chat (long renders it runs after replying)'
                          '\n• /footer on or /footer off — show or hide brain, time and tokens for all agents'
                          '\n• /automations — its scheduled tasks'
                          '\n• /brains — the workspace\'s brains (workspace owner): /brain <number> or /brain <number> all switches,'
@@ -1202,12 +1207,16 @@ async def inbound(A, wire, msg):
         model = (wire.get('brain') or {}).get('model')
         return await say(f'{name}\nChannel: {ch.label}{" @" + wire["channel"]["bot_username"] if wire["channel"].get("bot_username") else ""}\nBrain: {br.label if br else "none"}'
                          f'{" · model " + model if model else ""}\nNow: {"working" if running else "idle"}')
+    if cmd == '/jobs':
+        return await say(await chat_jobs_text(A, wire['id'], msg.chat_id))
     if cmd == '/stop':
-        if not running: return await say('Nothing is running.')
+        jobs = await stop_chat_jobs(A, wire['id'], msg.chat_id)  # its background jobs too (a long render)
+        also = f'{jobs} background job{"s" if jobs != 1 else ""}' if jobs else ''
+        if not running: return await say(f'⏹ Stopping {also}.' if jobs else 'Nothing is running.')
         active = RUN_CTX.get(key, ctx)
         active_br = BRAINS.get((active['wire'].get('brain') or {}).get('type'))
         if not (active_br and await active_br.stop(A, active)): RUNS[key].cancel()
-        return await say('⏹ Stopping…')
+        return await say('⏹ Stopping…' + (f' (and {also})' if jobs else ''))
     if cmd == '/new':
         if running: return await say('⏳ Still working. /stop first, then /new.')
         if br: await br.reset(A, ctx)
@@ -1804,6 +1813,207 @@ async def tap(A, wire, cq):
         asyncio.create_task(resume_after_approval(A, wire, str(chat_id), kind, line, who))
 
 
+# ---------------------------------------------------------------- background jobs
+# A command longer than a turn may last (a 45-minute video render) runs on the agent host as a background job after the turn
+# (skills/background-job; sitebuilder remote_agents.py pickup_jobs, run_job). The turn that started it lists it (session.jobs);
+# Palverse keeps it in staff_bg_jobs {job_id, wid, chat_id, tenant, label, status: open | the job's last status, created, ended}
+# and jobs_watch starts the agent's next turn in that chat when it ends, so the agent sends the result.
+# A job may wait for the person's input (job.py ask: an OTP, a password): jobs_watch sends its question to the chat (row.ask
+# {id, prompt, secret, expires, answered}), and inbound passes the chat's next message to the job (job_answer), never to the
+# agent: a secret one is deleted from the chat and kept out of its logs. One question per chat at a time; /cancel skips it.
+JOB_ID_RE = re.compile(r'^j_[0-9a-f]{12}$')
+JOBS_POLL_S = 10  # also how soon a job's question (job.py ask, e.g. an OTP) reaches the chat
+JOB_END_NOTE = {'done': 'finished', 'failed': 'failed', 'timeout': 'was stopped at its time limit', 'refused': 'was refused and did not start'}
+
+
+def BG(A): return A.db.staff_bg_jobs
+
+
+async def watch_jobs(A, ctx, jobs):
+    """The background jobs a turn started, watched by jobs_watch until they end (one row per job, however often it is seen)."""
+    wid, chat = (ctx.get('wire') or {}).get('id'), ctx.get('chat_id')
+    if not (wid and chat): return  # a test run: no chat to tell
+    for j in jobs if isinstance(jobs, list) else []:
+        if not (isinstance(j, dict) and isinstance(j.get('id'), str) and JOB_ID_RE.match(j['id'])): continue
+        await BG(A).update_one({'job_id': j['id']}, {'$setOnInsert': {'job_id': j['id'], 'wid': wid, 'chat_id': str(chat), 'tenant': ctx['tenant'],
+                                                                      'label': str(j.get('label') or j['id'])[:80], 'status': 'open', 'created': now_ms()}}, upsert=True)
+
+
+# ---- tools the agent host no longer offers (a retired skill, Palverse's old Google Drive tool) are dropped from agents and pool brains.
+# Safe against a host that is only briefly wrong: nothing happens unless the host answered just now with a full list; a workspace's own
+# ws- skills are judged only when that workspace's list was read; a tool goes only after TOOLS_GRACE_S of being missing at every sweep.
+TOOLS_SWEEP_S, TOOLS_GRACE_S = 6 * 3600, 24 * 3600
+_tools_seen = {'n': 0}  # the most tools a full answer has listed: a much shorter one is partial and sweeps nothing
+
+
+def tools_missing(tools, known, seen, now):
+    """-> (tools to keep, {tool: first seen missing}, tools dropped): a tool missing for TOOLS_GRACE_S goes; one that came back is forgiven."""
+    seen = {k: v for k, v in (seen or {}).items() if k in tools and k not in known}
+    gone = [t for t in tools if t not in known and now - seen.setdefault(t, now) >= TOOLS_GRACE_S]
+    return [t for t in tools if t not in gone], {k: v for k, v in seen.items() if k not in gone}, gone
+
+
+async def sweep_tools(A, now=None):
+    """One sweep over every agent's tools (staff_wiring brain.tools) and pool brain's default tools -> how many tools were dropped."""
+    now = now or time.time()
+    cat = await system_skills(A, fresh=True)
+    if cat is None or time.time() - _skills['at'] > 120: return 0  # the host did not answer now (system_skills fell back to its cache)
+    listed = set(skill_index(cat)); base = listed | AUTO_SKILLS
+    if len(listed) < _tools_seen['n'] * 0.6: return 0  # counts what the host listed (not the always-on tools, which would hide a short list)
+    _tools_seen['n'] = max(_tools_seen['n'], len(listed))
+    own = {}
+    async def known_for(T):
+        if T not in own:
+            o = await tenant_skills(A, T, fresh=True) if T else {}
+            own[T] = (base | {x['id'] for x in o.get('skills', [])}, 'skills' in o)
+        return own[T]
+    dropped = 0
+    for coll, at in ((W(A), 'brain.'), (P(A), '')):
+        async for d in coll.find({at + 'tools.0': {'$exists': True}}, {'_id': 1, 'tenant_id': 1, 'staff': 1, 'name': 1, 'brain': 1, 'tools': 1, 'tools_missing': 1}):
+            box = (d.get('brain') or {}) if at else d
+            tools, was = [t for t in box.get('tools') or [] if isinstance(t, str)], box.get('tools_missing') or {}
+            known, own_ok = await known_for(d.get('tenant_id'))
+            if not own_ok: known = known | {t for t in tools if t.startswith('ws-')}  # its own skills could not be read: none of them is judged
+            keep, miss, gone = tools_missing(tools, known, was, now)
+            if keep == tools and miss == was: continue
+            await coll.update_one({'_id': d['_id']}, {'$set': {at + 'tools': keep, at + 'tools_missing': miss}})
+            if gone:
+                dropped += len(gone)
+                print('tools sweep:', d.get('tenant_id'), d.get('staff') or d.get('name') or d['_id'], 'dropped', ', '.join(gone), flush=True)
+    return dropped
+
+
+async def tools_watch(A):
+    """Every TOOLS_SWEEP_S (the first 10 minutes after start): sweep_tools."""
+    await asyncio.sleep(600)
+    while True:
+        try: await sweep_tools(A)
+        except Exception as e: print('tools sweep', type(e).__name__, e, flush=True)
+        await asyncio.sleep(TOOLS_SWEEP_S)
+
+
+async def jobs_watch(A):
+    """Every JOBS_POLL_S: check_jobs."""
+    while True:
+        try: await check_jobs(A)
+        except Exception as e: print('background jobs', type(e).__name__, e, flush=True)
+        await asyncio.sleep(JOBS_POLL_S)
+
+
+async def check_jobs(A):
+    """Ask the agent host about each open job; when one has ended, tell its chat (job_ended) -> the tasks started."""
+    import remote_agents as RAG
+    started = []
+    async for row in BG(A).find({'status': 'open'}):
+        code, d = await RAG.remote(A, 'GET', f'/jobs/{row["job_id"]}?tenant={urllib.parse.quote(row["tenant"])}', None, 30)
+        if code == 404: d = {'status': 'failed', 'error': 'The agent host no longer has this job.'}
+        elif code != 200: continue
+        if d.get('status') in ('queued', 'running', 'waiting_input', 'cancelling'):
+            await job_question(A, row, d.get('ask') if d.get('status') == 'waiting_input' else None); continue
+        if (await BG(A).update_one({'_id': row['_id'], 'status': 'open'}, {'$set': {'status': str(d.get('status')), 'ended': now_ms()}, '$unset': {'ask': ''}})).modified_count:
+            started.append(asyncio.create_task(job_ended(A, row, d)))
+    await BG(A).delete_many({'status': {'$ne': 'open'}, 'ended': {'$lt': now_ms() - 30 * 86400000}})
+    return started
+
+
+def job_note(row, d):
+    """What the agent hears when its job ended: how it ended, the end of its log and what to do now."""
+    st, label = d.get('status'), row.get('label') or row['job_id']
+    t0, t1 = d.get('started'), d.get('ended')
+    took = f' after {round((t1 - t0) / 60)} min' if isinstance(t0, (int, float)) and isinstance(t1, (int, float)) else ''
+    head = (f'[Palverse: your background job {row["job_id"]} "{label}" {JOB_END_NOTE.get(st, "ended")}{took}'
+            + (f', exit code {d["exit"]}' if d.get('exit') not in (None, 0) else '') + (f'. {d["error"]}' if d.get('error') else '') + ']')
+    tail = str(d.get('log') or '').strip()[-1500:]
+    todo = ('Check its output, then send the result to the person (attach files with [[send: path]]) with a short note.' if st == 'done' else
+            'Tell the person in one or two lines what went wrong and offer the fix (for the time limit: a longer --max-minutes or a lighter setting).')
+    return head + (f'\nEnd of its log:\n{tail}' if tail else '') + f'\n{todo}\n(This is not a new message from the person.)'
+
+
+async def chat_say(A, wid, chat_id, text):
+    """A line from Palverse in a chat, outside any turn."""
+    w = await W(A).find_one({'id': wid})
+    w = w and chat_wire(w, chat_id); ch = w and channel_of(w)
+    if ch: await ch.send(A, w, chat_id, text)
+
+
+async def job_question(A, row, ask):
+    """A running job's question (or none): ask it in the chat once, unless another job of this chat is still waiting for its
+    answer; when it is gone unanswered (the job gave up waiting), say so."""
+    old = row.get('ask') or {}
+    if ask and isinstance(ask, dict) and isinstance(ask.get('id'), str):
+        if old.get('id') == ask['id']: return  # asked already (or answered: the job will move on)
+        other = await BG(A).find_one({'wid': row['wid'], 'chat_id': row['chat_id'], 'status': 'open', 'ask.answered': False, '_id': {'$ne': row['_id']}})
+        if other: return  # one question per chat: this one waits for that answer
+        q = {'id': ask['id'], 'prompt': str(ask.get('prompt') or '')[:300], 'secret': bool(ask.get('secret')),
+             'expires': float(ask.get('expires') or time.time() + 600), 'answered': False}
+        await BG(A).update_one({'_id': row['_id']}, {'$set': {'ask': q}})
+        mins = max(1, round((q['expires'] - time.time()) / 60))
+        await chat_say(A, row['wid'], row['chat_id'],
+                       f'{"🔐" if q["secret"] else "❓"} The background job "{row.get("label") or row["job_id"]}" needs your input:\n{q["prompt"]}\n\n'
+                       f'Reply here within {mins} min. Your next message goes to the job only, not to the agent'
+                       + (', and is deleted from this chat.' if q['secret'] else '.') + ' /cancel skips it.')
+    elif old:
+        await BG(A).update_one({'_id': row['_id']}, {'$unset': {'ask': ''}})
+        if not old.get('answered'): await chat_say(A, row['wid'], row['chat_id'], f'⌛ The question from "{row.get("label") or row["job_id"]}" expired.')
+
+
+async def waiting_job(A, wid, chat_id):
+    """The job of this chat that waits for the person's answer now, or None."""
+    return await BG(A).find_one({'wid': wid, 'chat_id': str(chat_id), 'status': 'open', 'ask.answered': False, 'ask.expires': {'$gt': time.time()}})
+
+
+async def job_answer(A, wire, ch, msg, row, cancel=False):
+    """The chat's message (or /cancel) goes to the waiting job, not to the agent -> the line to say. A secret answer is deleted
+    from the chat first, and never logged."""
+    import remote_agents as RAG
+    ask, text = row['ask'], msg.text.strip()
+    if not cancel and not text: return 'Reply with text, or /cancel to skip the question.'
+    if ask.get('secret') and not cancel and msg.message_id and getattr(ch, 'type', '') == 'telegram_bot':
+        try: await asyncio.to_thread(tg_call, ch.token(A, wire), 'deleteMessage', {'chat_id': msg.chat_id, 'message_id': msg.message_id})
+        except WiringError: pass  # e.g. a group where the bot may not delete: still passed on
+    body = {'tenant': row['tenant'], 'ask': ask['id'], **({'cancel': True} if cancel else {'text': text[:2000]})}
+    code, d = await RAG.remote(A, 'POST', f'/jobs/{row["job_id"]}/input', body, 30)
+    label = row.get('label') or row['job_id']
+    if code == 200:
+        await BG(A).update_one({'_id': row['_id']}, {'$set': {'ask.answered': True}})
+        return f'⏭ Skipped. "{label}" carries on without it.' if cancel else f'✅ Passed to "{label}".' + (' Your message was removed from this chat.' if ask.get('secret') else '')
+    if code == 409:
+        await BG(A).update_one({'_id': row['_id']}, {'$unset': {'ask': ''}})
+        return f'⌛ "{label}" is no longer waiting for that answer.' + ('' if ask.get('secret') else ' Send it again if it was meant for the agent.')
+    return f'Could not reach the job: {str(d.get("error") or code)[:200]}. Try again.'
+
+
+async def job_ended(A, row, d):
+    """Start the agent's next turn in the job's chat with how it ended. A cancelled job: nobody is waiting for it."""
+    if d.get('status') == 'cancelled': return
+    try:
+        if await resume_turn(A, row['wid'], row['chat_id'], f'[background job] {row.get("label") or row["job_id"]}', job_note(row, d)): return
+        # the chat stayed busy or the agent has no brain now: at least say it ended
+        await chat_say(A, row['wid'], row['chat_id'], f'{"✅" if d.get("status") == "done" else "❌"} Background job "{row.get("label") or row["job_id"]}" '
+                                                       f'{JOB_END_NOTE.get(d.get("status"), "ended")}. Ask me for the result.')
+    except Exception as e: print('background job ended', row.get('job_id'), type(e).__name__, e, flush=True)
+
+
+async def stop_chat_jobs(A, wid, chat_id):
+    """/stop: cancel this chat's open background jobs on the agent host -> how many it stopped."""
+    import remote_agents as RAG
+    n = 0
+    async for row in BG(A).find({'wid': wid, 'chat_id': str(chat_id), 'status': 'open'}):
+        code, d = await RAG.remote(A, 'POST', f'/jobs/{row["job_id"]}/stop', {'tenant': row['tenant']}, 30)
+        if code == 200 and d.get('stopped'): n += 1; await BG(A).update_one({'_id': row['_id']}, {'$unset': {'ask': ''}})  # its question too
+    return n
+
+
+async def chat_jobs_text(A, wid, chat_id):
+    """/jobs: this chat's background jobs, the open ones first."""
+    rows = await BG(A).find({'wid': wid, 'chat_id': str(chat_id)}).sort('created', -1).to_list(10)
+    if not rows: return 'No background jobs in this chat. The agent starts one for work longer than 15 minutes, such as a full video render.'
+    mins = lambda ms: f'{max(0, round(ms / 60000))} min'
+    return '\n'.join(('⏳ ' if r['status'] == 'open' else '✅ ' if r['status'] == 'done' else '❌ ') + r.get('label', r['job_id'])
+                     + (f' · running or queued for {mins(now_ms() - r["created"])}' if r['status'] == 'open' else f' · {r["status"]}') for r in sorted(rows, key=lambda r: r['status'] != 'open')) \
+        + '\n\n/stop stops the open ones.'
+
+
 RESUME_WAIT = 15 * 60  # seconds to wait for the agent's current turn in that chat before giving up on resuming
 
 
@@ -1918,7 +2128,10 @@ async def brain_tools(A, kind, tools, owner=True, previous=(), tp=None, tenant=N
         if bad := sorted(t for t in added if t in acct and not acct[t]['ok']): raise WiringError(409, acct[bad[0]]['how'])
     cat = await skills_catalog(A, fresh=True, tenant=tenant)  # the workspace's own skills too (ws-<name>)
     if cat is None: raise WiringError(503, 'The agent host is unreachable, so its skills cannot be checked. Try again shortly.')
-    unknown = sorted(set(tools) - set(skill_index(cat)))
+    known = set(skill_index(cat))
+    gone = set(previous or []) - known  # given before and since retired by the agent host (Palverse's own Drive tool, now Composio): dropped
+    tools = [t for t in tools if t not in gone]
+    unknown = sorted(set(tools) - known)  # only something newly asked for that the host does not offer is refused
     if unknown: raise WiringError(400, 'Unsupported brain tools: ' + ', '.join(unknown)[:200])
     return sorted(set(tools))
 

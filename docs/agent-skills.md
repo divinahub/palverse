@@ -19,6 +19,12 @@ Tools for agent, platform owner only).
 3. `skills/deploy.sh` uploads the folder to the agent host (atomic swap, validated there first). No code change, no restart.
 4. Tick it on the agent. A change of tools starts the agent's next conversation fresh (its workspace files stay).
 
+**Retiring a skill.** Remove its folder and deploy. Agents and pool brains that had it lose it by themselves:
+`staff_wiring.sweep_tools` runs every 6 hours (`tools_watch`, started with the API) and drops a tool the agent host has not listed
+for a whole day. It does nothing when the host did not answer just then or listed far fewer tools than usual, and judges a
+workspace's own `ws-` skills only when that workspace's list was read. Until the sweep, a retired tool never blocks a brain switch
+(`brain_tools` drops tools that were given before and are gone now).
+
 ## How it works
 
 ```
@@ -165,6 +171,63 @@ timeout; no memory limit of its own). Nothing is chowned, so the pack is not mad
 install are trusted alike. A pack workspace's kept `~/.cache` and per-turn `/tmp` reach the runner as `RA_INPLACE_CACHE` (linked
 in as `$HOME/.cache`) and `RA_INPLACE_TMP` (`TMPDIR`), never the program. The bundle image
 (`sitebuilder/agent-host/Dockerfile`) has the same Pillow, numpy and fonts; Chromium's libraries come with its Playwright.
+
+## Background jobs
+
+A turn is stopped after 15 minutes (`TURN_TIMEOUT`, and Palverse waits 16: `RUN_TIMEOUT`), and its sandbox container is removed
+when it ends, so a 45-minute video render cannot run in a turn. The `background-job` skill runs it after the turn instead:
+
+1. In its turn the agent runs `job.py start --label … --max-minutes N -- <command…>`, which only writes
+   `palverse-jobs/requests/<id>.json` in its workspace, tells the person what is running, and ends its reply.
+2. When the turn ends, the agent host (`remote_agents.py` `pickup_jobs`) checks each request and keeps it on the host (`JobStore`: `data/remote-agents/_jobs-db/<id>.json`).
+   A job may only run a command the agent could run itself (`job_allowed`: its Shell limit and its skills' Bash rules), in a
+   folder of its workspace, and an agent may have at most 3 queued or running. A refused request is kept with the reason. The
+   turn's session lists the new jobs (`session.jobs`).
+3. `run_job` runs it in its own sandbox container `rj-<id>`: the agent's folder, its skills, its packs' `~/.cache` and a disk
+   `/tmp`, **no** brain login, API key, skill token or MCP config. Only the packs' cache variables are passed. Its output goes to
+   `palverse-jobs/<id>/log.txt`, and its state to `status.json` (`job.py status`). It is stopped at its `--max-minutes` (at most
+   `RA_JOB_MAX_S`, default 3 h). `RA_MAX_JOBS` jobs run at once (default 1; the others wait). Each has `RA_JOB_CPUS`
+   (default 1) and `RA_JOB_MEMORY` (default `RA_PACK_TURN_MEMORY`).
+4. Palverse (`staff_wiring.py`) keeps each job in `staff_bg_jobs`, and `jobs_watch` asks `GET /agents/jobs/<id>` every 30 s. When
+   the job ends, `resume_turn` starts the agent's next turn in that chat with how it ended and the end of its log, so the
+   agent sends the result. If the chat stays busy, a short line says it ended. A cancelled job starts no turn.
+
+**A job that waits for the person** (an OTP, a password, a choice): the job's own program runs `job.py ask --prompt … [--secret]
+[--wait-minutes N]` (at most 30). That writes `ask.json` in the job's private folder `data/remote-agents/_jobs/<id>/io`. The folder
+is mounted only into the job (`/palverse-job`, `$PALVERSE_JOB_DIR`), never into the agent's workspace or turns. The job is then
+`waiting_input`, and `GET /agents/jobs/<id>` returns the question. Palverse (`check_jobs` → `job_question`) asks the chat once,
+and only one question per chat at a time. The chat's next message, or `/cancel`, goes to `POST /agents/jobs/<id>/input` instead of
+to the agent (`inbound` → `job_answer`). The host writes it as `answer.json` (0600, the sandbox user's), and `ask` prints it to the
+program that called it.
+- A secret answer is deleted from the Telegram chat (`deleteMessage`) and shows as `••••` in the in-app chat. It never enters
+  the chat log, the agent's prompt or its workspace.
+- The host blanks it out of the job's log (`job_secrets`, in memory only).
+- A question nobody answers in time ends the wait (`ask` exits 2), and the chat hears it expired. Exit 3 means the person skipped it.
+
+The agent writes the job's program, so these rules keep secrets out of Palverse's paths, but they cannot stop a program written
+to pass a secret on. The skill forbids that, and a job may still only run what the agent's tools allow. Chrome sign-ins keep
+using `chrome_hold`.
+
+`/jobs` in a chat lists its jobs. `/stop` also stops them (`POST /agents/jobs/<id>/stop`), and so does `job.py cancel`. A restart
+of the agent host marks running jobs failed ("start it again"); queued jobs start at the next check.
+
+## Remote Chrome through a proxy
+
+The agent chooses a proxy per Chrome instance: `chrome.py new --proxy host:port[:user:password]`, or `--proxy-file FILE`, which
+takes a random line of a workspace file (`--pick N` for line N). It stays on that proxy until it is started with another one or
+with `--no-proxy`. A plain `new` reuses the instance as it is. Only HTTP proxies (CONNECT) are supported, not SOCKS.
+
+Chrome cannot send a proxy login, so the agent host (`remote_agents.py` `ProxyRelay`) opens a relay for each such instance on
+`RA_PROXY_RELAY_HOST` (default `SB_PUBLIC_IP`), on a port of `RA_PROXY_PORTS` (default `18100-18149`). Chrome on the Grid server
+uses `--proxy-server=<relay>`, with QUIC, DNS prefetch and non-proxied WebRTC off, so nothing goes around it. The relay:
+- accepts connections only from the Grid server's address (from `SELENIUM_URL`, or `RA_PROXY_ALLOW`);
+- adds `Proxy-Authorization` to each connection and sends it to the proxy's address, which was checked to be public and pinned
+  when the instance started.
+
+The login stays in the relay's memory. It never reaches the Grid server, Chrome, the database (only `host:port` is kept, on the
+Chrome tag) or the logs. The relay ends when the instance is closed or the Grid times it out. A restart of the service ends all
+relays: their instances are closed at the next Chrome request, and `new` starts a fresh one. The firewall opens the port range to the Grid server only:
+`ufw allow from <grid ip> to any port 18100:18149 proto tcp`. A paired computer's Chrome has no proxy support.
 
 ## Recovery
 

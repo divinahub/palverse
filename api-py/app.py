@@ -1817,6 +1817,8 @@ async def startup():
     if os.environ.get('PV_WORKERS', '1') != '0':  # PV_WORKERS=0: a local copy runs no background jobs
         asyncio.create_task(SWR.webhooks_migrate(sys.modules[__name__]))  # Telegram bots still in the old polling mode -> webhooks
         if SELF_HOSTED: asyncio.create_task(SWR.poll_watch(sys.modules[__name__]))  # bots of an install Telegram cannot reach (http): polling
+        asyncio.create_task(SWR.jobs_watch(sys.modules[__name__]))  # agents' background jobs (long renders): the chat hears when one ends
+        asyncio.create_task(SWR.tools_watch(sys.modules[__name__]))  # tools the agent host no longer offers: dropped from agents after a day missing
         asyncio.create_task(AUT.watch(sys.modules[__name__]))  # agent automations: only here, so a local copy never fires them twice
         asyncio.create_task(files_watch())  # voice clip files whose rows the TTL index removed
     else: print('PV_WORKERS=0: background jobs are off', flush=True)

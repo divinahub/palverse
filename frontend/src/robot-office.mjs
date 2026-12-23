@@ -4,32 +4,43 @@ export function officeOwnerFor(bots) {
     bots.find(b => b.id === 'brain') || bots[0];
 }
 
-// Reserve one seat even when a workspace has no designated Business Owner.
+// Half the room's width: the side walls stand at x = ±ROOM_HALF.
+export const ROOM_HALF = 18;
+const COL = 5.3, ROW = 5;
+
+// Keep two banks of desks furnished even when some agents are away.
 export function robotLayout(staffCount) {
-  const rows = Math.floor(staffCount / 5);
-  const seats = rows === 0
-    ? [[-6.9,-4.6],[6.9,-4.6],[-3.8,-.6],[3.8,-.6]]
-    : [-5.35, 5.35, -9.65, 9.65].map(x => [x, -4.4]);
-  for (let i = 0; i < rows; i++) {
-    for (const x of [-8.8, -4.4, 0, 4.4, 8.8]) seats.push([x, -.3 + i * 3.6]);
+  const rows = Math.max(2, Math.ceil((staffCount+1)/5));
+  const owner = [-2,-5.8], staffStart = -2.5, seats = [];
+  for (let row=0; row<rows; row++) {
+    for (const col of row ? [-2,-1,0,1,2] : [-1,1,-2,2]) {
+      seats.push([owner[0]+col*COL,staffStart+row*ROW]);
+    }
   }
-  return { owner: [0, -5.8], seats, rows, front: rows ? -.6 + rows * 3.6 : 2.4 };
+  return {owner,seats,rows,front:15+(rows-2)*ROW};
 }
 
-// Fit the upper edge of the feature wall and the nearest desk corners.
-export function robotOverview({ front, rows }, aspect, fov) {
-  const pitch = Math.min(.95, .37 + rows * .075);
+// Fit the floor and both visible wall tops in camera coordinates.
+export function robotOverview({front}, aspect, fov) {
+  const yaw = -.73, pitch = .46;
   const c = Math.cos(pitch), s = Math.sin(pitch);
-  const tan = Math.tan(fov * Math.PI / 360);
-  const mid = (front - 8) / 2;
-  const height = 2.95;
+  const a = Math.sin(yaw), b = Math.cos(yaw);
+  const tan = Math.tan(fov*Math.PI/360);
+  const mid = (front-8)/2, height = 1.45;
   let distance = 0;
-  for (const [z,y] of [[-8,7.2], [front,0], [front-2,2.7]]) {
-    const depth = (z-mid)*c + (y-height)*s;
-    const vertical = (y-height)*c - (z-mid)*s;
-    distance = Math.max(distance, depth + Math.max(12.3/aspect, Math.abs(vertical)/.86)/tan);
+  for (const x of [-ROOM_HALF,ROOM_HALF+.5]) {
+    for (const z of [-8,front]) {
+      for (const y of [0,9]) {
+        if (y && x<0 && z===front) continue;
+        const along = x*a+(z-mid)*b;
+        const depth = along*c+(y-height)*s;
+        const horizontal = x*b-(z-mid)*a;
+        const vertical = (y-height)*c-along*s;
+        distance = Math.max(distance,depth+Math.max(Math.abs(horizontal)/(.96*aspect),Math.abs(vertical)/.94)/tan);
+      }
+    }
   }
-  return [[0,height+distance*s,mid+distance*c],[0,height,mid]];
+  return [[distance*c*a,height+distance*s,mid+distance*c*b],[0,height,mid]];
 }
 
 export function paintWall(g,w,h) {
@@ -37,15 +48,17 @@ export function paintWall(g,w,h) {
   for (const [stop,color] of [[0,'#0e1a39'],[.32,'#172958'],[.8,'#293e80'],[1,'#132451']]) wash.addColorStop(stop,color);
   g.fillStyle = wash;
   g.fillRect(0,0,w,h);
-  g.scale(w/2400,h/900);
+  const k = h/900, span = w/k;
+  g.scale(k,k);
+  g.shadowColor = '#ff9c45'; g.shadowBlur = 40; g.fillStyle = '#ffebc6';
+  for (let i=0;i<3;i++) g.fillRect(0,40,span,6);
+  g.shadowBlur = 0;
+  g.translate((span-2400)/2+120,0);
   g.lineWidth = 68;
   g.strokeStyle = '#728ae831';
   g.beginPath(); g.moveTo(0,840); g.bezierCurveTo(900,1050,1100,350,1750,730);
   g.bezierCurveTo(2050,900,2240,520,2400,620); g.stroke();
-  g.shadowColor = '#ff9c45'; g.shadowBlur = 40; g.fillStyle = '#ffebc6';
-  for (let i=0;i<3;i++) g.fillRect(0,144,2400,6);
-  g.shadowBlur = 0;
-  const tiles = [['Strategy','#bf93ff'],['Growth','#62ff88'],['Development','#46caff'],['Research','#ffd957'],['Operations','#b97aff']];
+  const tiles = [['Business','#bf93ff'],['Growth','#62ff88'],['Development','#46caff'],['Research','#ffd957'],['Content','#b97aff']];
   tiles.forEach(([name,color],i) => {
     g.save(); g.translate(1540+i*175,380);
     g.fillStyle='#101f44'; g.strokeStyle='#65bdff'; g.lineWidth=2;

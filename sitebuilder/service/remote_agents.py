@@ -9,7 +9,7 @@ Claude: Claude Code sessions run on this host as the service user (`claude -p ..
 one working folder per session, each follow-up message resumes the same Claude session. Sessions run as a brain
 instance get the permissions and skills switched on for their agent (skills.py, deployed from the repo's skills/).
 Other Claude Code processes on the host (someone's interactive session, Website Builder jobs) are listed read-only."""
-import asyncio, base64, http.client, ipaddress, json, os, platform, re, secrets, shutil, signal, socket, ssl, subprocess, sys, tempfile, time, urllib.error, urllib.request
+import asyncio, base64, http.client, ipaddress, json, os, platform, re, secrets, shlex, shutil, signal, socket, ssl, subprocess, sys, tempfile, time, types, urllib.error, urllib.request
 import mongo_db
 from pathlib import Path
 from urllib.parse import quote, urlparse
@@ -187,7 +187,7 @@ def own(path, uid=SANDBOX_UID):
     if not INPLACE: os.chown(path, uid, uid)
 
 
-def sandbox_cmd(name, args, env, work, mounts, env_file, entrypoint=None, memory='1g'):
+def sandbox_cmd(name, args, env, work, mounts, env_file, entrypoint=None, memory='1g', cpus='1'):
     """`docker run` for one sandboxed agent turn. args[0] (the host's claude) is replaced by the image's entrypoint (claude), or
     by `entrypoint` (codex: the same image carries both brains).
     Secrets go in env_file (0600, removed after the turn), never on the command line."""
@@ -202,12 +202,162 @@ def sandbox_cmd(name, args, env, work, mounts, env_file, entrypoint=None, memory
     cmd = ['docker', 'run', '--rm', '--name', name, '--runtime=runsc', '--network', SANDBOX_NET, '-v', f'{SANDBOX_RESOLV}:/etc/resolv.conf:ro',
            '--read-only', *([] if any(m[2:] == ('/tmp',) for m in mounts) else ['--tmpfs', '/tmp:size=256m']),
            '--tmpfs', f'/home/agent:size=256m,uid={SANDBOX_UID},gid={SANDBOX_UID}',
-           '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '512', '--memory', memory, '--cpus', '1',
+           '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', '512', '--memory', memory, '--cpus', cpus,
            '--user', f'{SANDBOX_UID}:{SANDBOX_UID}', '--env-file', str(env_file), '-e', 'HOME=/home/agent', '-w', str(work)]
     for m in mounts:  # (path, read-only) at the same path inside, so every tool rule still matches; (path, ro, target) elsewhere
         src, ro, dst = m[0], m[1], (m[2] if len(m) > 2 else m[0])
         cmd += ['-v', f'{src}:{dst}' + (':ro' if ro else '')]
     return cmd + (['--entrypoint', entrypoint] if entrypoint else []) + [SANDBOX_IMAGE, *args[1:]]
+
+
+# Background jobs (docs/agent-skills.md → Background jobs): a command longer than a turn may last (a 45-minute video render) runs
+# in its own sandbox container after the turn. The agent asks for it with the background-job skill, which writes a request in
+# its workspace (palverse-jobs/requests/<id>.json); finish_turn picks it up, JobRunner runs it, and Palverse (api-py jobs_watch)
+# starts a new turn in that chat when it ends. A job gets no brain login, API key or MCP config, and may only run what the agent
+# could run in its own turn (job_allowed).
+JOB_DIR = 'palverse-jobs'  # in the workspace: visible (clean_workspace removes hidden files), the agent reads status.json and log.txt there
+JOB_ID_RE = re.compile(r'^j_[0-9a-f]{12}$')
+MAX_JOBS = int(os.environ.get('RA_MAX_JOBS') or 1)  # jobs running at once on this host (0: no limit); queued ones wait
+JOB_MAX_S = int(os.environ.get('RA_JOB_MAX_S') or 3 * 3600)  # the longest a job may run, whatever it asks for
+JOB_CPUS = os.environ.get('RA_JOB_CPUS') or '1'
+JOB_MEMORY = os.environ.get('RA_JOB_MEMORY') or PACK_TURN_MEMORY
+JOB_PER_AGENT = 3  # queued or running jobs one agent may have
+JOB_ARGV_MAX, JOB_ARG_MAX, JOB_LOG_TAIL = 200, 4000, 2000
+JOB_OPEN = ('queued', 'running', 'waiting_input', 'cancelling')
+# A job that needs the person's input (an OTP, a password: `job.py ask` in the job) writes ask.json in its private io folder
+# (data/remote-agents/_jobs/<id>/io, mounted only into the job as /palverse-job, never in the agent's workspace); the job is then
+# waiting_input, Palverse asks the chat, and the reply comes back by POST /jobs/<id>/input as answer.json in that folder. The
+# answer never reaches the agent: a secret one is also blanked out of the job's log (job_secrets).
+JOB_IO = '/palverse-job'
+JOB_ASK_MAX_MIN, JOB_ASK_PROMPT, JOB_ANSWER_MAX = 30, 300, 2000
+ASK_ID_RE = re.compile(r'^a_[0-9a-f]{8}$')
+
+
+class JobStore:
+    """The background jobs of this agent host, one JSON file each in data/remote-agents/_jobs-db/ (not MongoDB: they belong to this
+    host and its containers, and the builder's database user may only use its own builder_* collections). The few pymongo calls the
+    job code makes: find, find_one, insert_one, update_one ($set, $unset), count_documents; queries by equality, $in and $ne."""
+    KEEP_S = 30 * 86400  # ended jobs are forgotten after 30 days
+
+    class Found(list):
+        def sort(self, key, direction=1): return JobStore.Found(sorted(self, key=lambda d: d.get(key) or 0, reverse=direction < 0))
+
+    def __init__(self, folder):
+        import threading
+        self.dir, self.lock, self.docs = Path(folder), threading.Lock(), {}
+        self.dir.mkdir(parents=True, exist_ok=True)
+        for f in self.dir.glob('j_*.json'):
+            try: d = json.loads(f.read_text(encoding='utf-8'))
+            except (OSError, ValueError): continue
+            if d.get('status') not in JOB_OPEN and (d.get('ended') or 0) < time.time() - self.KEEP_S: f.unlink(missing_ok=True); continue
+            self.docs[d['_id']] = d
+
+    @staticmethod
+    def match(d, q):
+        for k, v in q.items():
+            x = d.get(k)
+            if isinstance(v, dict) and '$in' in v:
+                if x not in v['$in']: return False
+            elif isinstance(v, dict) and '$ne' in v:
+                if x == v['$ne']: return False
+            elif x != v: return False
+        return True
+
+    def save(self, d):
+        f = self.dir / f'{d["_id"]}.json'; tmp = f.with_name(f.name + '.part')
+        tmp.write_text(json.dumps(d), encoding='utf-8'); os.replace(tmp, f)
+
+    def find(self, q=None):
+        with self.lock: return self.Found(json.loads(json.dumps(d)) for d in self.docs.values() if self.match(d, q or {}))
+
+    def find_one(self, q, projection=None):
+        found = self.find(q); return found[0] if found else None
+
+    def count_documents(self, q): return len(self.find(q))
+
+    def insert_one(self, doc):
+        if not JOB_ID_RE.match(doc.get('_id') or ''): raise ValueError('job id')
+        with self.lock:
+            if doc['_id'] in self.docs: raise ValueError('duplicate job id')
+            self.docs[doc['_id']] = json.loads(json.dumps(doc)); self.save(self.docs[doc['_id']])
+
+    def update_one(self, q, update):
+        with self.lock:
+            d = next((d for d in self.docs.values() if self.match(d, q)), None)
+            if d is not None:
+                d.update(update.get('$set') or {})
+                for k in update.get('$unset') or {}: d.pop(k, None)
+                self.save(d)
+        return types.SimpleNamespace(modified_count=int(d is not None))
+
+
+def job_box(jid): return 'rj-' + jid.replace('_', '-')  # the job's sandbox container
+
+
+def redact(text, secrets_):
+    for x in sorted(secrets_ or (), key=len, reverse=True): text = text.replace(x, '••••')
+    return text
+
+
+def job_log_tail(d, secrets_=()):
+    """The last JOB_LOG_TAIL bytes of a job's log.txt, as text, without the secret answers it was given."""
+    try:
+        with open(Path(d) / 'log.txt', 'rb') as f:
+            f.seek(0, os.SEEK_END); n = f.tell(); f.seek(max(0, n - JOB_LOG_TAIL - 200))
+            return redact(f.read().decode('utf-8', errors='replace'), secrets_)[-JOB_LOG_TAIL:]
+    except OSError: return ''
+
+
+def redact_file(path, secrets_):
+    try: text = Path(path).read_bytes().decode('utf-8', errors='replace')
+    except OSError: return
+    if any(x in text for x in secrets_): Path(path).write_text(redact(text, secrets_), encoding='utf-8')
+
+
+def read_ask(io):
+    """The question a waiting job wrote (job.py ask) -> {id, prompt, secret, expires} or None."""
+    f = Path(io) / 'ask.json'
+    try:
+        if f.is_symlink() or f.stat().st_size > 4000: return None
+        o = json.loads(f.read_text(encoding='utf-8'))
+    except (OSError, ValueError): return None
+    if not (isinstance(o, dict) and isinstance(o.get('id'), str) and ASK_ID_RE.match(o['id'])): return None
+    prompt = ' '.join(str(o.get('prompt') or '').split())[:JOB_ASK_PROMPT] or 'The job needs your input.'
+    try: wait = min(JOB_ASK_MAX_MIN, max(1.0, float(o.get('wait_minutes') or 10)))
+    except (TypeError, ValueError): wait = 10.0
+    try: asked = min(time.time(), float(o.get('asked') or time.time()))
+    except (TypeError, ValueError): asked = time.time()
+    return {'id': o['id'], 'prompt': prompt, 'secret': bool(o.get('secret')), 'expires': asked + wait * 60}
+
+
+def job_allowed(argv, allow):
+    """A job runs only a command the agent could run itself in its turn: its Bash allow rules (skills.policy), e.g. a skill's
+    `Bash(python3 /…/vm.py:*)` or a Shell limited to some programs. Shell without a limit (`Bash`) allows any command."""
+    if 'Bash' in allow: return True
+    cmd = shlex.join(argv)
+    for rule in allow:
+        m = re.fullmatch(r'Bash\((.+?)(:\*)?\)', rule)
+        if m and (cmd == m[1] or (m[2] and cmd.startswith(m[1] + ' '))): return True
+    return False
+
+
+def job_request(o, work, allow):
+    """A job request the agent wrote (skills/background-job/job.py), checked -> (argv, label, cwd, limit_s). ValueError: why not."""
+    if not isinstance(o, dict): raise ValueError('The request is not a JSON object.')
+    argv = o.get('argv')
+    if not (isinstance(argv, list) and 0 < len(argv) <= JOB_ARGV_MAX
+            and all(isinstance(a, str) and 0 < len(a) <= JOB_ARG_MAX and '\0' not in a for a in argv)):
+        raise ValueError('The command must be a list of 1 to 200 arguments.')
+    if not job_allowed(argv, allow): raise ValueError(f'This agent may not run `{shlex.join(argv)[:200]}` (not in its tools).')
+    label = ' '.join(str(o.get('label') or '').split())[:80] or shlex.join(argv)[:80]
+    rel = o.get('cwd') or '.'
+    if not isinstance(rel, str) or len(rel) > 300 or '\\' in rel or rel.startswith('/') or '..' in rel.split('/'):
+        raise ValueError('The working folder must be a folder of the workspace.')
+    base = Path(work).resolve(); cwd = (base / rel).resolve()
+    if not cwd.is_relative_to(base) or not cwd.is_dir(): raise ValueError(f'The working folder {rel} does not exist in the workspace.')
+    try: minutes = float(o.get('max_minutes') or 120)
+    except (TypeError, ValueError): raise ValueError('max_minutes must be a number.')
+    return argv, label, str(cwd), int(min(JOB_MAX_S, max(60, minutes * 60)))
 
 
 def brain_spec(b):
@@ -381,6 +531,103 @@ def public_browser_resource(url, limit=RESOURCE_LIMIT):
         raw.close()
 
 
+# Proxies for remote Chrome, chosen by the agent per instance (chrome.py new --proxy / --proxy-file). Chrome cannot send a proxy
+# login, so each such instance gets a ProxyRelay here: Chrome on the Grid server connects to this host without a login (only
+# from the Grid server's address, RA_PROXY_ALLOW), and every connection goes on to the agent's proxy with its Proxy-Authorization.
+# The login never reaches the Grid server or Chrome. RA_PROXY_RELAY_HOST (this host's public address, default SB_PUBLIC_IP) and
+# RA_PROXY_PORTS (default 18100-18149, open in the firewall to the Grid server only) unset: proxies are refused.
+PROXY_RELAY_HOST = os.environ.get('RA_PROXY_RELAY_HOST') or os.environ.get('SB_PUBLIC_IP') or ''
+PROXY_PORTS = os.environ.get('RA_PROXY_PORTS') or '18100-18149'
+PROXY_HOST_RE = re.compile(r'^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$')
+PROXY_CRED_RE = re.compile(r'^[!-~]{1,200}$')
+RELAY_CONNS = 64  # connections at once per relay (a page opens a few dozen)
+
+
+def parse_proxy(s):
+    """An HTTP proxy as people paste it -> {host, port, user, password}: host:port, host:port:user:password,
+    user:password@host:port or http://user:password@host:port. ValueError: why not."""
+    if not isinstance(s, str) or not s.strip() or len(s) > 600 or any(c.isspace() for c in s.strip()): raise ValueError('Give the proxy as host:port or host:port:user:password.')
+    s = s.strip()
+    if '://' in s:
+        scheme, _, s = s.partition('://')
+        if scheme.lower() != 'http': raise ValueError('Only HTTP proxies are supported (not SOCKS).')
+    user = password = None
+    if '@' in s:
+        cred, _, s = s.rpartition('@'); user, sep, password = cred.partition(':')
+        if not sep: raise ValueError('Give the login as user:password.')
+        s = s.rstrip('/')
+        host, _, port = s.partition(':')
+    else:
+        parts = s.split(':', 3)
+        if len(parts) not in (2, 4): raise ValueError('Give the proxy as host:port or host:port:user:password.')
+        host, port = parts[0], parts[1]
+        if len(parts) == 4: user, password = parts[2], parts[3]
+    if not PROXY_HOST_RE.match(host): raise ValueError('The proxy host is not a valid name or IPv4 address.')
+    if not port.isdigit() or not 0 < int(port) < 65536: raise ValueError('The proxy port must be a number from 1 to 65535.')
+    if user is not None and not (PROXY_CRED_RE.match(user) and PROXY_CRED_RE.match(password)): raise ValueError('The proxy login has characters it cannot use.')
+    return {'host': host, 'port': int(port), 'user': user, 'password': password}
+
+
+def public_address(host, port):
+    """The proxy's address, if every address its name has is public (never this host's network or a private range)."""
+    try: found = socket.getaddrinfo(host, port, socket.AF_INET, socket.SOCK_STREAM)
+    except OSError: raise ValueError(f'The proxy host {host} could not be found.') from None
+    ips = {a[4][0] for a in found}
+    if not ips or any(not ipaddress.ip_address(ip).is_global for ip in ips): raise ValueError('The proxy must be on a public address.')
+    return sorted(ips)[0]
+
+
+class ProxyRelay:
+    """One agent's proxy for one Chrome instance (see PROXY_RELAY_HOST)."""
+    def __init__(self, proxy, ip, allowed):
+        self.proxy, self.ip, self.allowed = proxy, ip, set(allowed)
+        self.server, self.port, self.conns = None, None, set()
+        self.auth = (b'Proxy-Authorization: Basic ' + base64.b64encode(f"{proxy['user']}:{proxy['password']}".encode()) + b'\r\n') if proxy.get('user') else b''
+
+    async def start(self, host, ports, taken=()):
+        lo, _, hi = ports.partition('-')
+        for port in range(int(lo), int(hi or lo) + 1):
+            if port in taken: continue
+            try: self.server = await asyncio.start_server(self.handle, host, port, limit=65536)
+            except OSError: continue
+            self.port = port; return port
+        raise GridError(503, 'No free proxy port on the agent host: close a Chrome instance first.')
+
+    async def stop(self):
+        if self.server: self.server.close()
+        for w in list(self.conns): w.close()
+        self.conns.clear()
+
+    async def handle(self, reader, writer):
+        peer = (writer.get_extra_info('peername') or ('',))[0]
+        if peer not in self.allowed or len(self.conns) >= RELAY_CONNS: writer.close(); return
+        self.conns.add(writer); up = None
+        try:
+            head = await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'), 30)
+            lines = head[:-4].split(b'\r\n')
+            if len(lines[0].split(b' ')) != 3: return
+            hop = (b'proxy-authorization:', b'proxy-connection:', b'connection:', b'keep-alive:')
+            keep = [x for x in lines[1:] if x and not x.lower().startswith(hop)]
+            connect = lines[0].upper().startswith(b'CONNECT ')
+            # a plain http:// request: one per connection, so each one carries the login (Chrome opens a new one for the next)
+            out = lines[0] + b'\r\n' + b''.join(x + b'\r\n' for x in keep) + self.auth + (b'' if connect else b'Connection: close\r\n') + b'\r\n'
+            ur, up = await asyncio.wait_for(asyncio.open_connection(self.ip, self.proxy['port']), 15)
+            up.write(out); await up.drain()
+            async def pipe(r, w):
+                try:
+                    while chunk := await r.read(65536): w.write(chunk); await w.drain()
+                except (OSError, asyncio.IncompleteReadError): pass
+                finally:
+                    try: w.write_eof()
+                    except (OSError, RuntimeError, AttributeError): pass
+            await asyncio.gather(pipe(reader, up), pipe(ur, writer))
+        except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError): pass
+        finally:
+            self.conns.discard(writer)
+            for w in (writer, up):
+                if w: w.close()
+
+
 class Grid:
     """Minimal W3C WebDriver client for the Selenium Grid (standard library only)."""
     def __init__(self, env_path):
@@ -439,8 +686,11 @@ class Grid:
                                   'heartbeat_s': round((n.get('heartbeatPeriod') or 0) / 1000) or None, 'browsers': list(browsers.values())})
         return info
 
-    def new(self, profile=None, *, public_only=False):
+    def new(self, profile=None, *, public_only=False, proxy=None):
         args = list(CHROME_ARGS)
+        if proxy:  # an agent's proxy, through its relay on the agent host (ProxyRelay): nothing goes around it
+            args += [f'--proxy-server=http://{proxy}', '--proxy-bypass-list=<-loopback>', '--disable-quic', '--dns-prefetch-disable',
+                     '--force-webrtc-ip-handling-policy=disable_non_proxied_udp']
         if public_only:
             # Only intercepted, validated resources are served. Chrome cannot make direct requests.
             args += ['--proxy-server=http://127.0.0.1:1', '--proxy-bypass-list=<-loopback>',
@@ -712,6 +962,18 @@ class RemoteAgents:
         self.claude.update_many({'status': 'running'}, {'$set': {'status': 'stopped', 'pid': None, 'error': 'Interrupted by a service restart.'}})
         self.procs, self.pages, self.claude_info, self.boxes = {}, {}, None, {}
         self.brain_turns = {}
+        self.relays = {}  # Chrome instance -> its ProxyRelay (an agent's proxy)
+        # background jobs (JOB_DIR), on this host (JobStore): {_id: job id, cid, tenant, agent, work, label, argv, cwd, env, box, limit_s,
+        # status (queued, running, waiting_input, cancelling, done, failed, timeout, cancelled, refused), ask, exit, error, log, created, started, ended}
+        self.bg = JobStore(self.root / '_jobs-db')
+        self.job_tasks, self.job_procs = {}, {}  # job id -> its asyncio task; job id -> (process, container name or None)
+        self.job_secrets = {}  # job id -> the secret answers it was given (only in memory), blanked out of its log
+        for j in self.bg.find({'status': {'$in': ['running', 'waiting_input', 'cancelling']}}):  # a restart ended them (their docker client went with it)
+            if j.get('box') and not INPLACE:
+                try: subprocess.run(['docker', 'rm', '-f', job_box(j['_id'])], capture_output=True, timeout=30)
+                except Exception as e: print('job cleanup', j['_id'], type(e).__name__, e, flush=True)
+            self.bg.update_one({'_id': j['_id']}, {'$set': {'status': 'failed', 'ended': time.time(),
+                                                            'error': 'Interrupted by an agent host restart: start it again.'}})
         self.imports = WF.Imports(self.home / 'data' / 'workspace-imports')  # zips being imported into agents' workspaces
         self.publish_lock = asyncio.Lock()  # one website publish at a time
         self.chrome_lock = asyncio.Lock()  # one Chrome start at a time, so the per-workspace limit holds
@@ -743,6 +1005,9 @@ class RemoteAgents:
         r.add_api_route('/claude/{cid}', self.claude_get, methods=['GET'])
         r.add_api_route('/claude/{cid}/message', self.claude_message, methods=['POST'])
         r.add_api_route('/claude/{cid}/stop', self.claude_stop, methods=['POST'])
+        r.add_api_route('/jobs/{jid}', self.job_get, methods=['GET'])
+        r.add_api_route('/jobs/{jid}/stop', self.job_stop, methods=['POST'])
+        r.add_api_route('/jobs/{jid}/input', self.job_input, methods=['POST'])
         r.add_api_route('/skills', self.skills_catalog, methods=['GET'])
         r.add_api_route('/tenant/{tenant}/skills', self.tenant_skills, methods=['GET', 'POST'])  # workspace skills (docs/agent-skills.md)
         r.add_api_route('/tenant/{tenant}/skills/github', self.tenant_skill_github, methods=['POST'])  # review or install a skill from GitHub
@@ -1183,6 +1448,13 @@ class RemoteAgents:
         live = {x['id'] for x in s['sessions']}
         if gone := [k for k in tags if k not in live]: self.chrome.delete_many({'_id': {'$in': gone}})
         for k in [k for k in self.pages if k not in live]: del self.pages[k]
+        for k in [k for k in self.relays if k not in live]: await self.relays.pop(k).stop()  # the Grid closed it (idle): its proxy relay goes too
+        orphans = [k for k, v in tags.items() if k in live and v.get('proxy') and k not in self.relays]  # its relay ended with a restart
+        for k in orphans:
+            try: await asyncio.to_thread(self.grid.close, k)
+            except GridError: pass
+            self.chrome.delete_one({'_id': k}); live.discard(k)
+        if orphans: s = await asyncio.to_thread(self.grid.sessions)
         return s, {k: v for k, v in tags.items() if k in live}
 
     async def chrome_new(self, request: Request, owner: str = ''):
@@ -1197,19 +1469,36 @@ class RemoteAgents:
             agent = o.get('agent') or None
             if agent is not None and not (isinstance(agent, str) and STAFF_RE.match(agent)): raise GridError(400, 'Invalid agent.')
             label = str(o.get('label') or '')[:80]
+            proxy = o.get('proxy')  # None: as it is; '': direct (no proxy); 'host:port[:user:password]': through that proxy
+            if proxy:
+                if not PROXY_RELAY_HOST: raise GridError(503, 'This agent host is not set up for proxies.')
+                try: proxy = parse_proxy(proxy); ip = await asyncio.to_thread(public_address, proxy['host'], proxy['port'])
+                except ValueError as e: raise GridError(400, str(e))
+            want = None if proxy is None else (f"{proxy['host']}:{proxy['port']}" if proxy else '')  # shown and compared without the login
             async with self.chrome_lock:
                 s, tags = await self.chrome_live()
                 if owner:
                     mine = [t for t in tags.values() if t['tenant'] == owner]
-                    if agent and (same := next((t for t in mine if t.get('agent') == agent), None)): return {'id': same['id'], 'reused': True}
+                    if agent and (same := next((t for t in mine if t.get('agent') == agent), None)):
+                        if want is None or want == (same.get('proxy') or ''): return {'id': same['id'], 'reused': True, **({'proxy': same['proxy']} if same.get('proxy') else {})}
+                        await self.close_chrome(same['id'])  # another proxy (or none): a new instance, its profile kept
+                        s, tags = await self.chrome_live(); mine = [t for t in tags.values() if t['tenant'] == owner]
                     if len(mine) >= CHROME_PER_TENANT:
                         raise GridError(409, f"This workspace already has its {CHROME_PER_TENANT} Chrome open (another agent is using it). "
                                              'Try again when it is closed, or after 5 minutes without use.')
                 if s['free'] < 1: raise GridError(409, f"All {s['total']} Chrome slots are in use. Close an instance first.")
-                sid = await asyncio.to_thread(self.grid.new, profile)
+                relay = None
+                if proxy:
+                    relay = ProxyRelay(proxy, ip, await asyncio.to_thread(self.grid_peers))
+                    await relay.start(PROXY_RELAY_HOST, PROXY_PORTS, {r.port for r in self.relays.values()})
+                try: sid = await asyncio.to_thread(self.grid.new, profile, **({'proxy': f'{PROXY_RELAY_HOST}:{relay.port}'} if relay else {}))
+                except BaseException:
+                    if relay: await relay.stop()
+                    raise
+                if relay: self.relays[sid] = relay
                 self.chrome.replace_one({'_id': sid}, {'tenant': o['tenant'], 'label': label or (f'profile {profile}' if profile else ''), 'created': time.time(),
-                                                       **({'agent': agent} if agent else {})}, upsert=True)
-            return {'id': sid}
+                                                       **({'agent': agent} if agent else {}), **({'proxy': want} if want else {})}, upsert=True)
+            return {'id': sid, **({'proxy': want} if want else {})}
         return await self.guarded(run)
 
     def check_sid(self, sid, owner=''):
@@ -1293,15 +1582,26 @@ class RemoteAgents:
         finally:
             if (h := self.holds.get(sid)) and h[0] == deadline: del self.holds[sid]
 
+    async def close_chrome(self, sid):
+        self.end_hold(sid)
+        try: await asyncio.to_thread(self.grid.close, sid)
+        except GridError as e:
+            if e.code != 404: raise
+        self.chrome.delete_one({'_id': sid})
+        if relay := self.relays.pop(sid, None): await relay.stop()
+
     async def chrome_close(self, sid: str, owner: str = ''):
         async def run():
-            self.check_sid(sid, owner); self.end_hold(sid)
-            try: await asyncio.to_thread(self.grid.close, sid)
-            except GridError as e:
-                if e.code != 404: raise
-            self.chrome.delete_one({'_id': sid})
+            self.check_sid(sid, owner); await self.close_chrome(sid)
             return {'ok': True}
         return await self.guarded(run)
+
+    def grid_peers(self):
+        """Who may use a proxy relay: the Grid server's addresses (RA_PROXY_ALLOW overrides, comma-separated)."""
+        if os.environ.get('RA_PROXY_ALLOW'): return [x.strip() for x in os.environ['RA_PROXY_ALLOW'].split(',') if x.strip()]
+        host = urlparse(self.grid.conf()[0]).hostname or ''
+        try: return sorted({a[4][0] for a in socket.getaddrinfo(host, None, socket.AF_INET)})
+        except OSError: return []
 
     # ---------- Claude ----------
     def row(self, cid):
@@ -2088,9 +2388,14 @@ class RemoteAgents:
         elif timed_out: status, error = 'failed', f'Stopped after {TURN_TIMEOUT // 60} minutes.'
         elif result and not result['error']: status, error = 'idle', None
         else: status, error = 'failed', (result or {}).get('text') or (lines[-1][:300] if lines else 'The agent exited without a result.')
-        self.claude.update_one({'_id': cid}, {'$set': {'status': status, 'error': error, 'pid': None, 'updated': time.time(),
+        jobs = []  # background jobs this turn asked for (JOB_DIR): Palverse watches them and tells the chat when they end
+        if r.get('agent') and r.get('brain'):
+            try: jobs = await asyncio.to_thread(self.pickup_jobs, cid, r, status == 'stopped')
+            except Exception as e: print('job pickup', cid, type(e).__name__, e, flush=True)
+        self.claude.update_one({'_id': cid}, {'$set': {'status': status, 'error': error, 'pid': None, 'updated': time.time(), 'jobs': jobs,
                                                        **({'session_id': session} if session is not None else {})},
                                               '$inc': {'cost': float((result or {}).get('cost') or 0)}})
+        if jobs: self.kick_jobs()
 
     def price_codex_turn(self, cid, n, brain):
         """A Codex turn with an OpenAI API key costs its tokens at OpenAI's prices: appended to its log as a palverse_cost line, which
@@ -2114,6 +2419,186 @@ class RemoteAgents:
             return
         if type(resets) not in (int, float) or not resets > 0: resets = None
         self.usage.replace_one({'_id': f'{profile}/{window}'}, {'profile': profile, 'window': window, 'percent': used * 100, 'resets_at': resets}, upsert=True)
+
+    # ---------- background jobs (JOB_DIR) ----------
+    def pickup_jobs(self, cid, r, discard=False):
+        """The job requests and cancels the agent wrote in this turn -> [{id, label, status, error?}], for Palverse to watch.
+        A refused request is kept as a refused job, so the chat hears why. discard: the person stopped the turn, so its new
+        requests are dropped (cancels still count)."""
+        work = self.work_dir(r); req = work / JOB_DIR / 'requests'
+        if req.is_symlink() or not req.is_dir(): return []
+        brain = json.loads(r['brain']); tools = brain.get('tools') or []
+        pol = skills.policy(tools, True, None, shell_commands=brain.get('shell_commands'), sandbox=bool(brain.get('sandbox')),
+                            tenant_dir=self.tenant_skills_dir(r['tenant']))
+        allow = pol['allow'] + (['Bash'] if brain.get('type') == 'codex' and 'shell' in tools and brain.get('shell_commands') is None else [])
+        env = {k: v for k, v in pol['env'].items() if k in ('PLAYWRIGHT_BROWSERS_PATH', 'npm_config_cache', 'PUPPETEER_CACHE_DIR')}  # its packs' caches only
+        out = []
+        for f in sorted(req.iterdir()):
+            jid = f.stem
+            try:
+                if f.is_symlink() or not f.is_file() or f.stat().st_size > 64000 or not JOB_ID_RE.match(jid): continue
+                if f.suffix == '.cancel': self.cancel_job(jid, r['tenant'], r['agent']); continue
+                if f.suffix != '.json' or discard or self.bg.find_one({'_id': jid}, {'_id': 1}): continue
+                doc = {'_id': jid, 'cid': cid, 'tenant': r['tenant'], 'agent': r['agent'], 'work': str(work), 'box': bool(brain.get('sandbox')),
+                       'created': time.time(), 'label': jid}
+                try:
+                    o = json.loads(f.read_text(encoding='utf-8'))
+                    if isinstance(o, dict) and isinstance(o.get('label'), str): doc['label'] = ' '.join(o['label'].split())[:80] or jid
+                    if self.bg.count_documents({'tenant': r['tenant'], 'agent': r['agent'], 'status': {'$in': list(JOB_OPEN)}}) >= JOB_PER_AGENT:
+                        raise ValueError(f'This agent already has {JOB_PER_AGENT} background jobs queued or running: wait for one to end or cancel one.')
+                    if doc['box'] and not can_box(): raise ValueError('This agent runs in a sandbox, and this agent host has none set up.')
+                    argv, label, cwd, limit = job_request(o, work, allow)
+                    doc.update(argv=argv, label=label, cwd=cwd, limit_s=limit, env=env, status='queued')
+                except ValueError as e: doc.update(status='refused', error=str(e)[:300], ended=time.time())
+                self.bg.insert_one(doc); self.write_job_status(doc)
+                out.append({'id': jid, 'label': doc['label'], 'status': doc['status'], **({'error': doc['error']} if doc.get('error') else {})})
+            finally: f.unlink(missing_ok=True)
+        return out
+
+    def write_job_status(self, j):
+        """palverse-jobs/<id>/status.json in the agent's workspace: what the background-job skill shows the agent."""
+        try:
+            d = Path(j['work']) / JOB_DIR / j['_id']; d.mkdir(parents=True, exist_ok=True)
+            out = {'id': j['_id'], **{k: j.get(k) for k in ('label', 'status', 'exit', 'error', 'created', 'started', 'ended')},
+                   'command': shlex.join(j['argv']) if j.get('argv') else None, 'max_minutes': (j.get('limit_s') or 0) // 60 or None}
+            (d / 'status.json').write_text(json.dumps(out, indent=1), encoding='utf-8')
+        except OSError as e: print('job status', j.get('_id'), type(e).__name__, e, flush=True)
+
+    def kick_jobs(self):
+        """Start queued jobs, oldest first, while this host has room for them (MAX_JOBS)."""
+        for j in list(self.bg.find({'status': 'queued'}).sort('created', 1)):
+            if MAX_JOBS and len(self.job_tasks) >= MAX_JOBS: return
+            started = time.time()
+            if not self.bg.update_one({'_id': j['_id'], 'status': 'queued'}, {'$set': {'status': 'running', 'started': started}}).modified_count: continue
+            j.update(status='running', started=started)
+            self.job_tasks[j['_id']] = asyncio.create_task(self.run_job(j))
+
+    async def run_job(self, j):
+        """One job: its own sandbox container (the agent's folder, its skills and packs' caches, a disk /tmp), no secrets,
+        stdout and stderr to palverse-jobs/<id>/log.txt, stopped at its time limit."""
+        jid = j['_id']; jd, hd = Path(j['work']) / JOB_DIR / jid, self.root / '_jobs' / jid
+        status, code, error, timed, log, name = 'failed', None, None, False, None, None
+        try:
+            agent = self.agent_dir(j['tenant'], j['agent'])
+            jd.mkdir(parents=True, exist_ok=True); hd.mkdir(parents=True, exist_ok=True)
+            log = open(jd / 'log.txt', 'wb')
+            io = hd / 'io'; io.mkdir(exist_ok=True); os.chmod(io, 0o700)
+            if j.get('box'): own(io)  # its questions and the person's answers (JOB_IO)
+            env, base = {**(j.get('env') or {}), 'LANG': 'C.UTF-8', 'PALVERSE_JOB_ID': jid}, {k: os.environ[k] for k in ('PATH', 'HOME', 'LANG') if k in os.environ}
+            env['PALVERSE_JOB_DIR'] = JOB_IO if j.get('box') and not INPLACE else str(io)
+            if j.get('box'):
+                if not can_box(): raise GridError(503, 'this agent host has no sandbox set up')
+                tmp = hd / 'tmp'; tmp.mkdir(exist_ok=True); own(tmp); os.chmod(tmp, 0o700)
+                mounts = [(str(agent), False)] + self.skill_mounts(j['tenant'])
+                if skills.packs(self.tenant_skills_dir(j['tenant'])):
+                    cache = self.home_cache(j['tenant']); cache.mkdir(parents=True, exist_ok=True); own(cache); os.chmod(cache, 0o700)
+                    mounts.append((str(cache), False, '/home/agent/.cache'))
+                mounts += [(str(tmp), False, '/tmp'), (str(io), False, JOB_IO)]
+                name = None if INPLACE else job_box(jid)
+                args = sandbox_cmd(job_box(jid), j['argv'], env, j['cwd'], mounts, hd / 'job.env', entrypoint=j['argv'][0], memory=JOB_MEMORY, cpus=JOB_CPUS)
+                penv = base
+            else:  # an agent whose turns run on this host (Palverse's own team): its job too
+                args, penv = j['argv'], {**base, **env}
+                if os.name == 'nt': penv.update({k: os.environ[k] for k in WINDOWS_ENV if k in os.environ})  # local tests
+            proc = await asyncio.create_subprocess_exec(*args, cwd=j['cwd'], stdin=asyncio.subprocess.DEVNULL, stdout=log,
+                                                        stderr=asyncio.subprocess.STDOUT, env=penv, start_new_session=True)
+            self.job_procs[jid] = (proc, name)
+            if (self.bg.find_one({'_id': jid}, {'status': 1}) or {}).get('status') == 'cancelling': self.kill(proc)  # cancelled while starting
+            else: self.write_job_status(j)
+            asks = asyncio.create_task(self.watch_ask(jid, io))
+            try: code = await asyncio.wait_for(proc.wait(), j['limit_s'])
+            except asyncio.TimeoutError: timed = True; self.kill(proc); await proc.wait()
+            finally: asks.cancel()
+            if (self.bg.find_one({'_id': jid}, {'status': 1}) or {}).get('status') == 'cancelling': status, error = 'cancelled', 'Cancelled.'
+            elif timed: status, error = 'timeout', f'Stopped after {j["limit_s"] // 60} minutes (its time limit).'
+            elif code == 0: status = 'done'
+            else: error = f'The command exited with code {code}.'
+        except (GridError, OSError) as e: error = f'Could not start the job: {e}'[:300]
+        except Exception as e: error = 'The job could not run.'; print('job', jid, type(e).__name__, e, flush=True)
+        finally:
+            if log: log.close()
+            self.job_procs.pop(jid, None)
+            if name:  # make sure its container is gone
+                try: await asyncio.to_thread(subprocess.run, ['docker', 'rm', '-f', name], capture_output=True, timeout=30)
+                except Exception as e: print('job cleanup', name, type(e).__name__, e, flush=True)
+            shutil.rmtree(hd, ignore_errors=True)  # with any answer it did not read
+            hidden = self.job_secrets.pop(jid, ())
+            if hidden: await asyncio.to_thread(redact_file, jd / 'log.txt', hidden)  # the agent reads log.txt: no secret answers in it
+            done = {'status': status, 'exit': code, 'error': error, 'ended': time.time(), 'log': job_log_tail(jd)}
+            self.bg.update_one({'_id': jid}, {'$set': done, '$unset': {'ask': ''}})
+            self.write_job_status({**j, **done})
+            self.job_tasks.pop(jid, None)
+        self.kick_jobs()
+
+    async def watch_ask(self, jid, io):
+        """While the job runs: its question (ask.json) makes it waiting_input with that question; no question, running again."""
+        while True:
+            await asyncio.sleep(1)
+            j = self.bg.find_one({'_id': jid}, {'status': 1, 'ask': 1}) or {}  # first, so an answer given meanwhile is not asked again
+            ask = await asyncio.to_thread(read_ask, io)
+            if ask and j.get('status') == 'running' or (ask and j.get('status') == 'waiting_input' and (j.get('ask') or {}).get('id') != ask['id']):
+                self.bg.update_one({'_id': jid, 'status': {'$in': ['running', 'waiting_input']}}, {'$set': {'status': 'waiting_input', 'ask': ask}})
+            elif not ask and j.get('status') == 'waiting_input':  # answered, or the job stopped waiting
+                self.bg.update_one({'_id': jid, 'status': 'waiting_input'}, {'$set': {'status': 'running'}, '$unset': {'ask': ''}})
+
+    def give_input(self, jid, tenant, ask_id, text, cancel=False):
+        """The person's answer to the job's question, in its io folder (answer.json, readable by the job only)."""
+        j = self.job_row(jid, tenant)
+        ask = j.get('ask') or {}
+        if j['status'] != 'waiting_input' or ask.get('id') != ask_id: raise GridError(409, 'The job is not waiting for this answer any more.')
+        if not cancel and not (isinstance(text, str) and 0 < len(text) <= JOB_ANSWER_MAX): raise GridError(400, 'The answer must be 1 to 2000 characters.')
+        io = self.root / '_jobs' / jid / 'io'
+        if not io.is_dir(): raise GridError(409, 'The job is not waiting for this answer any more.')
+        tmp, out = io / '.answer.part', io / 'answer.json'
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f: json.dump({'id': ask_id, **({'cancel': True} if cancel else {'text': text})}, f)
+        if j.get('box'): own(tmp)  # the sandbox's user reads it
+        os.replace(tmp, out)
+        (io / 'ask.json').unlink(missing_ok=True)  # answered: one question at a time
+        if ask.get('secret') and not cancel: self.job_secrets.setdefault(jid, []).append(text)
+        self.bg.update_one({'_id': jid, 'status': 'waiting_input'}, {'$set': {'status': 'running'}, '$unset': {'ask': ''}})
+
+    async def job_input(self, jid: str, request: Request):
+        """POST {tenant, ask, text} or {tenant, ask, cancel: true}: Palverse passes on the person's reply (never to the agent)."""
+        async def run():
+            o = await self.body(request)
+            await asyncio.to_thread(self.give_input, jid, o['tenant'], o.get('ask'), o.get('text'), bool(o.get('cancel')))
+            return {'ok': True}
+        return await self.guarded(run)
+
+    def cancel_job(self, jid, tenant, agent=None):
+        """Cancel a queued job, or stop a running one (its run_job then marks it cancelled). False: no such open job."""
+        q = {'_id': jid, 'tenant': tenant, **({'agent': agent} if agent else {})}
+        j = self.bg.find_one(q)
+        if not j or j['status'] not in JOB_OPEN: return False
+        done = {'status': 'cancelled', 'error': 'Cancelled.', 'ended': time.time()}
+        if self.bg.update_one({**q, 'status': 'queued'}, {'$set': done}).modified_count:
+            self.write_job_status({**j, **done}); return True
+        self.bg.update_one({**q, 'status': {'$in': ['running', 'waiting_input', 'cancelling']}}, {'$set': {'status': 'cancelling'}, '$unset': {'ask': ''}})
+        if p := self.job_procs.get(jid): self.kill(p[0])
+        return True
+
+    def job_row(self, jid, tenant):
+        if not JOB_ID_RE.match(jid or ''): raise GridError(400, 'Invalid job id.')
+        j = self.bg.find_one({'_id': jid})
+        if not j or (tenant and j['tenant'] != tenant): raise GridError(404, 'Job not found.')
+        return j
+
+    async def job_get(self, jid: str, tenant: str = ''):
+        """A background job's state for Palverse (api-py jobs_watch): status, exit code, error, times and the end of its log."""
+        async def run():
+            j = self.job_row(jid, tenant)
+            self.kick_jobs()  # queued jobs left by a restart start here too
+            log = j.get('log') if j['status'] not in JOB_OPEN else await asyncio.to_thread(job_log_tail, Path(j['work']) / JOB_DIR / jid, self.job_secrets.get(jid))
+            return {'id': jid, **{k: j.get(k) for k in ('cid', 'agent', 'label', 'status', 'exit', 'error', 'created', 'started', 'ended', 'limit_s')},
+                    'log': log or '', **({'ask': j['ask']} if j['status'] == 'waiting_input' and j.get('ask') else {})}
+        return await self.guarded(run)
+
+    async def job_stop(self, jid: str, request: Request):
+        async def run():
+            o = await self.body(request); self.job_row(jid, o['tenant'])
+            return {'ok': True, 'stopped': self.cancel_job(jid, o['tenant'])}
+        return await self.guarded(run)
 
     def kill(self, proc):
         try: os.killpg(proc.pid, signal.SIGTERM)
@@ -2156,3 +2641,5 @@ class RemoteAgents:
         for task in tasks: task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
         for proc in list(self.procs.values()): self.kill(proc)
+        for proc, _ in list(self.job_procs.values()): self.kill(proc)  # marked interrupted at the next start (__init__)
+        for relay in list(self.relays.values()): await relay.stop()
