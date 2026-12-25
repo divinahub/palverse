@@ -107,7 +107,7 @@ class StaffImpactTest(unittest.IsolatedAsyncioTestCase):
         code, j = await self.impact('t1', 'admin', 'zoe@t1.test', 'ins-t1')
         self.assertFalse(any('credit' in x['label'] for x in j['lose']))
         self.assertTrue(any('leaves the office' in x['label'] for x in j['lose']) and any('AGENT.md' in x['label'] for x in j['lose']))  # the checklist names the agent and its files too
-        self.assertEqual(j['blocked'], 'reassign its active issues first: #7')
+        self.assertEqual(j['blocked'], 'reassign its active missions first: #7')
 
 if __name__ == '__main__':
     unittest.main()

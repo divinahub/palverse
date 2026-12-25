@@ -3,7 +3,7 @@ import {openAgentChat} from './agentchat.js';  // the Chat button in the top bar
 import {byGroup, filterBarHTML, matches, BAR_CSS} from './tool-groups.mjs';
 import {openDesktop} from './desktopview.js';
 import {groupedModelSelect, bindModelHints} from './model-groups.mjs';
-import {workspaceBox, openFolder, runImport, freshFiles, filesCss, FOLDER, openText, saveText, renameEntry, deleteEntry} from './workspacefiles.js';
+import {workspaceBox, openFolder, runImport, freshFiles, filesCss, FOLDER, openText, saveText, renameEntry, deleteEntry, newNote} from './workspacefiles.js';
 const sessionBrain = b => b?.type === 'claude_code' || b?.type === 'fireworks' || ((b?.type === 'codex' || (b?.type === 'api' && st.meta?.agent_host !== false)) && b.id && !b.local);  // Direct API: Claude Code / Codex on its key when there is an agent host  // Fireworks AI: Claude Code on a Fireworks model, same tools (staff_wiring.py)
 // Per-staff Telegram channel and CLI brain settings.
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -1060,15 +1060,16 @@ function signIn(url) {  // a new tab; if the browser blocks it, show the link in
   else st.signInUrl = url;
 }
 const TABS = [['pool', 'All brains', poolBox], ['instructions', 'Instructions', instructionsBox], ['automations', 'Automations', automationsBox],
-  ['tools', 'Tools', agentToolsBox], ['mcp', 'MCPs', mcpBox], ['connections', 'Connections', connectionsBox], ['connectors', 'Connectors', connectorsBox], ['webhooks', 'Webhooks', webhooksBox], ['workspace', 'Workspace', () => workspaceBox(st.ws, st.staff, true)], ['files', 'Public files', filesBox], ['computers', 'Computers', computersBox]];  // rows of three
+  ['tools', 'Tools', agentToolsBox], ['mcp', 'MCPs', mcpBox], ['connections', 'Connections', connectionsBox], ['connectors', 'Connectors', connectorsBox], ['webhooks', 'Webhooks', webhooksBox], ['workspace', 'Workspace', () => workspaceBox(st.ws, st.staff, true)], ['brain', 'Company brain', () => workspaceBox(st.ws, st.staff, true)], ['files', 'Public files', filesBox], ['computers', 'Computers', computersBox]];  // rows of three
 // Agent Settings sections, grouped; thin line icons (stroke follows the text colour)
 // All brains and Instructions open from the Assigned brain box.
 // Connections are inside Connectors (one place for every account an agent's tools use)
 const GROUPS = [['Capabilities', ['tools', 'mcp']],  // Connectors: ☰ menu → Resources (openConnectors)
- ['Workflows', ['automations', 'webhooks']], ['Files & devices', ['workspace', 'files', 'computers']]];
+ ['Workflows', ['automations', 'webhooks']], ['Files & devices', ['workspace', 'brain', 'files', 'computers']]];  // brain: the workspace's company notes, the same in every agent
 const ic = d => `<svg class="sic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 const SVG = {
   workspace: FOLDER,
+  brain: ic('<path d="M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3Z"/><path d="M5 17a3 3 0 0 1 3-3h11"/><path d="M9 8h6"/>'),
   pool: ic('<path d="M12 5a3 3 0 0 0-5.99.13 4 4 0 0 0-2.53 5.77 4 4 0 0 0 .56 6.59A4 4 0 0 0 12 18Z"/><path d="M12 5a3 3 0 0 1 5.99.13 4 4 0 0 1 2.53 5.77 4 4 0 0 1-.56 6.59A4 4 0 0 1 12 18Z"/><path d="M12 5v13"/>'),
   instructions: ic('<rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 9h6M9 13h6M9 17h3"/>'),
   tools: ic('<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94z"/>'),
@@ -1080,7 +1081,7 @@ const SVG = {
   files: ic('<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>'),
   computers: ic('<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M2 20h20"/>'),
 };
-const ICON = {workspace: '📁', tools: '🧰', mcp: '🔌', pool: '🧠', instructions: '📝', automations: '⏰', connections: '🔗', webhooks: '🪝', files: '🌐', computers: '💻'};
+const ICON = {workspace: '📁', brain: '📓', tools: '🧰', mcp: '🔌', pool: '🧠', instructions: '📝', automations: '⏰', connections: '🔗', webhooks: '🪝', files: '🌐', computers: '💻'};
 function sectionButtons() {  // each section opens in its own popup with a Back button
   const list = TABS.filter(([id, , f]) => (id !== 'computers' || st.meta?.computers !== 0) && f());  // no computer connected: no Computers tile (☰ menu → Computers adds one)
   const why = st.wire?.brain?.type && !sessionBrain(st.wire.brain) ? '<p class="muted">Assign a hosted brain from the pool to use tools and MCP servers.</p>' : '';
@@ -1092,7 +1093,7 @@ function sectionButtons() {  // each section opens in its own popup with a Back 
 function sectionDialog() {
   const t = TABS.find(x => x[0] === st.section); const body = t && t[2]();
   if (!body) return '';
-  return `<dialog class="pool-dialog sec-dialog${st.section === 'computers' ? ' wide' : st.section === 'workspace' || st.section === 'connectors' ? ' files' : st.section === 'tools' ? ' fit' : ''}" aria-label="${esc(t[1])}"><div class="row dhead"><button data-sw-back>← Back</button><b class="ttl grow" style="display:flex;align-items:center;gap:8px">${SVG[t[0]] || ICON[t[0]]} ${esc(t[1])}</b></div>
+  return `<dialog class="pool-dialog sec-dialog${st.section === 'computers' ? ' wide' : WSEC.includes(st.section) || st.section === 'connectors' ? ' files' : st.section === 'tools' ? ' fit' : ''}" aria-label="${esc(t[1])}"><div class="row dhead"><button data-sw-back>← Back</button><b class="ttl grow" style="display:flex;align-items:center;gap:8px">${SVG[t[0]] || ICON[t[0]]} ${esc(t[1])}</b></div>
     ${st.error ? `<p class="error" role="alert">${esc(st.error)}</p>` : ''}${st.note ? `<p class="note">${esc(st.note)}</p>` : ''}${body}${askBox()}${['connectors', 'tools'].includes(st.section) && st.busy ? '<div class="swblk" role="status" aria-live="polite"><span class="spin" aria-hidden="true"></span><span>Working…</span></div>' : ''}</dialog>`;
 }
 function askBox() {  // a confirmation before Disconnect / Sign out (Connectors, Tools)
@@ -1108,7 +1109,8 @@ async function loadTab() {
   if (st.section === 'tools' && st.wire?.brain && 'tools' in (st.meta || {})) loadConnectors().then(() => render());  // Tools → Connectors: the list fills in when it's here
   if (st.section === 'automations') st.autos = (await api('GET', P() + '/automations')).automations;
   if (st.section === 'webhooks') { st.hookUrl = ''; await loadHooks(); }
-  if (st.section === 'workspace') await openFolder(wsHelp(), st.ws.path).catch(e => { if (st.ws.path) return openFolder(wsHelp(), ''); throw e; });  // the folder is gone: the top
+  if (WSEC.includes(st.section)) syncWs();
+  if (WSEC.includes(st.section)) await openFolder(wsHelp(), st.ws.path).catch(e => { if (st.ws.path) return openFolder(wsHelp(), ''); throw e; });  // the folder is gone: the top
   if (st.section === 'files') st.pubFiles = await api('GET', P() + '/files');
   if (st.section === 'computers') { st.pairCode = null; st.compSetup = 'desktop'; st.compRoot = false; st.compBackground = false; st.compRename = ''; st.compTool = null; st.comps = await api('GET', CPATH() + '/computers'); }
   if (st.section === 'instructions' && st.wire?.brain?.type) { st.instr = await api('GET', P() + '/instructions'); st.instrText = st.instr.text || ''; }
@@ -1124,7 +1126,10 @@ function agentOptions() {  // left column, under Linked chats: its options, then
 }
 // Header buttons: icon + word; on phones only the icon shows (the word stays as the accessible name).
 const headBtn = (data, icon, word, title, cls = '') => `<button class="hb${cls ? ' ' + cls : ''}" ${data} title="${esc(title)}" aria-label="${esc(word)}">${cic(icon)}<span>${esc(word)}</span></button>`;
-function wsHelp() { const mine = st; return {w: st.ws, api, path: P() + '/workspace', render: () => { if (st.section === 'workspace') render(); }, live: () => st === mine && root.style.display !== 'none'}; }
+// Workspace and Company brain share the file browser's state (st.ws); opening the other one starts it afresh
+const WSEC = ['workspace', 'brain'], wsKind = () => st.section === 'brain' ? 'brain' : '';
+function syncWs() { if (WSEC.includes(st.section) && st.ws.kind !== wsKind()) st.ws = freshFiles(wsKind()); }
+function wsHelp() { const mine = st, sec = st.section; return {w: st.ws, api, path: sec === 'brain' ? '/_/company-brain' : P() + '/workspace', render: () => { if (st.section === sec) render(); }, live: () => st === mine && st.section === sec && root.style.display !== 'none'}; }
 function render() {
   if (root.style.display === 'none') return;  // a pending request may finish after dismissal
   const s = st.meta?.staff.find(x => x.staff === st.staff), w = st.wire;
@@ -1244,7 +1249,7 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
           `Deleted ${s ? s.name : 'the agent'}. The office updates when you close Agent Settings.`);
       }
       if (d.staff) return act(async () => { st = {...fresh(d.staff), meta: st.meta, busy: true}; await load(); });
-      if (d.section) { st.section = d.section; st.secScroll = 0; st.error = st.note = st.confirm = ''; render(); return act(loadTab); }
+      if (d.section) { st.section = d.section; syncWs(); st.secScroll = 0; st.error = st.note = st.confirm = ''; render(); return act(loadTab); }
       if (d.swBack !== undefined) {
         if (st.compWs) return close();  // opened from the menu: Back leaves
         const fromComputers = st.section === 'computers', fromInstr = st.section === 'instructions';
@@ -1311,6 +1316,7 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
       if (d.wsDel !== undefined) { if (!confirm(`Delete ${d.wsDel}? It cannot be undone.`)) return; return void deleteEntry(wsHelp(), d.wsDel); }
       if (d.wsTwist !== undefined) { const o = st.ws.open; o.has(d.wsTwist) ? o.delete(d.wsTwist) : o.add(d.wsTwist); return render(); }
       if (d.wsRefresh !== undefined) return act(loadTab);
+      if (d.wsNew !== undefined) { const n = prompt('Name of the new note (it ends in .md):'); if (n) newNote(wsHelp(), n); return; }
       if (d.wsImport !== undefined) { st.ws.imp = {step: 'form', path: st.ws.path}; return render(); }
       if (d.wsImportClose !== undefined || d.wsImportCancel !== undefined) { st.ws.imp = null; return render(); }
       if (d.pfDel) { st.confirm = 'pf:' + d.pfDel; return render(); }
@@ -1633,7 +1639,7 @@ export async function openWiring(staff, section, compWs = false, brType = '') { 
     if (!st.brType && st.meta?.agent_host === false && st.meta.brains.some(b => b.type === 'api' && b.allowed)) { st.brType = 'api'; st.auth = 'token'; st.model = ''; }
     render(); return;
   }  // Getting started: open the Brain Pool's Add brain
-  if (section && st.staff) { st.section = section; render(); await act(loadTab); }
+  if (section && st.staff) { st.section = section; syncWs(); render(); await act(loadTab); }
   if (session !== wiringSession) return;
   clearInterval(tick); tick = setInterval(async () => {  // keep linked chats / busy state fresh while open
     if (!root || root.style.display === 'none' || st.busy || !st.staff) return;

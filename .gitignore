@@ -21,3 +21,4 @@ __pycache__/
 # built by frontend/build.sh (CI builds it; never commit the bundle)
 site/assets/office.js
 .DS_Store
+site/assets/office.js.map

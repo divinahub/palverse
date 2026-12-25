@@ -12,7 +12,7 @@ Authenticates with PALVERSE_TOKEN_ISSUES (a short-lived token Palverse mints for
   issue.py comment ID ["TEXT"] [--image PATH]… [--file PATH]…
   issue.py download ID ATTACHMENT_ID [--out PATH]      save one of the issue's images or files (ids: issue.py show)
   issue.py assign ID AGENT [--note TEXT]
-  issue.py status ID STATUS [--note TEXT]
+  issue.py status ID STATUS [--note TEXT] [--needs-approval QUESTION]
 """
 import argparse, base64, json, os, sys, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
@@ -98,7 +98,7 @@ def main():
     e.add_argument('--remove', action='append', metavar='ATTACHMENT_ID')
     dl = sub.add_parser('download'); dl.add_argument('id', type=int); dl.add_argument('attachment'); dl.add_argument('--out')
     a = sub.add_parser('assign'); a.add_argument('id', type=int); a.add_argument('agent'); a.add_argument('--note')
-    s = sub.add_parser('status'); s.add_argument('id', type=int); s.add_argument('status'); s.add_argument('--note')
+    s = sub.add_parser('status'); s.add_argument('id', type=int); s.add_argument('status'); s.add_argument('--note'); s.add_argument('--needs-approval', metavar='QUESTION')
     o = ap.parse_args()
     if o.cmd == 'agents': return out(api('GET', '/agents'))
     if o.cmd == 'mine': return out(api('GET', '?' + urllib.parse.urlencode({'assignee': 'me', 'status': 'active'})))
@@ -125,7 +125,8 @@ def main():
         dest.parent.mkdir(parents=True, exist_ok=True); dest.write_bytes(data)
         return out({'saved': str(dest), 'bytes': len(data), 'type': ct.split(';')[0]})
     if o.cmd == 'assign': return out(api('POST', f'/{o.id}/assign', {'assignee': o.agent, **({'note': o.note} if o.note else {})}))
-    return out(api('POST', f'/{o.id}/status', {'status': o.status, **({'note': o.note} if o.note else {})}))
+    if o.needs_approval and o.status != 'done': fail('--needs-approval goes with done: status ID done --note "…" --needs-approval "<question>".')
+    return out(api('POST', f'/{o.id}/status', {'status': o.status, **({'note': o.note} if o.note else {}), **({'approval': o.needs_approval} if o.needs_approval else {})}))
 
 
 if __name__ == '__main__':

@@ -8,7 +8,7 @@ const css = `#ssp{color:inherit;font:14px system-ui}#ssp h3{margin:0 0 4px;font-
 #ssp .sf{display:flex;align-items:center;gap:12px;margin-top:14px}#ssp button{padding:7px 14px;border-radius:10px;border:1px solid #ffffff2e;background:#ffffff0f;color:inherit;font:inherit;cursor:pointer}
 #ssp button:disabled{opacity:.5;cursor:default}#ssp .sm{font-size:13px;opacity:.85}#ssp .sm.bad{color:#ff8a80;opacity:1}`;
 const ABOUT = {
-  disk_mb: 'Public files, Video Maker and Facebook Post media, issue attachments and every agent\u2019s workspace folder, together. 1024 MB = 1 GB.',
+  disk_mb: 'Public files, Video Maker and Facebook Post media, mission attachments and every agent\u2019s workspace folder, together. 1024 MB = 1 GB.',
   computers: 'Computers paired through Palverse Agent. The platform\u2019s own workspaces have no limit.',
   cloud_brains: 'Brain Pool brains that run on the Palverse agent host.',
   local_brains: "Brains on a workspace's own computers, through Palverse Agent.",

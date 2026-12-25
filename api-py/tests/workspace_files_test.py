@@ -76,6 +76,15 @@ async def main():
         code, o = js(await api('GET', one)); assert code == 200 and 'fresh' not in o
     assert told == [('t1', 'alex', '📁 3 files imported into docs (1 replaced)', 'ada@x.io')], told
 
+    # the company brain: the tenant's folder on the host, no import, a save passes on the mtime it was opened with (an int only)
+    cb = lambda method, sub, raw=b'', **q: WSF.owner_api(A, Req(raw, **q), '/workspace' + sub, method, 't1', None, 'ada@x.io')
+    n = len(SEEN); assert js(await cb('GET', '', path='faq'))[0] == 200 and SEEN[-1][1] == '/agents/tenant/t1/company-brain?path=faq'
+    assert js(await cb('PUT', '/text', json.dumps({'path': 'faq/q.md', 'text': 'Q', 'mtime': 123, 'tenant': 't2'}).encode()))[0] == 200
+    assert SEEN[-1][:2] == ('PUT', '/agents/tenant/t1/company-brain/text') and json.loads(SEEN[-1][3]) == {'tenant': 't1', 'path': 'faq/q.md', 'by': 'ada@x.io', 'text': 'Q', 'mtime': 123}
+    await cb('PUT', '/text', json.dumps({'path': 'q.md', 'text': 'Q', 'mtime': True}).encode()); assert 'mtime' not in json.loads(SEEN[-1][3])
+    assert 'company-brain-20' in (await cb('GET', '/export')).headers['content-disposition']
+    n = len(SEEN); assert js(await cb('POST', '/imports', b'{"size": 9}'))[0] == 404 and len(SEEN) == n  # notes are not imported
+
     RAG.config = lambda A, *a: {'url': 'http://127.0.0.1:1', 'token': 'x'}
     assert js(await api('GET', '')) == (503, {'error': 'The agent host is unreachable right now.'})
     print('workspace_files_test ok')

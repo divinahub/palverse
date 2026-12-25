@@ -596,7 +596,8 @@ print(json.dumps({'result': 'The page has a promotion.'}))
         sk = Path(self.tmp.name, 'skills')
         for sid, conf in (('remote-chrome', {'tools': ['Bash', 'Read'], 'requires': ['/opt/selenium-client/grid_panel.py'], 'deny': ['Read(//opt/selenium-client/.env)'],
                                              'allow': ['Bash(python3 /opt/selenium-client/grid_panel.py:*)', 'Bash(sleep:*)'], 'hooks': ['screenshot']}),
-                          ('email', {'tools': ['Bash'], 'allow': ['Bash(python3 {dir}/mail.py:*)'], 'grants': ['mail'], 'agent_only': True})):
+                          ('email', {'tools': ['Bash'], 'allow': ['Bash(python3 {dir}/mail.py:*)'], 'grants': ['mail'], 'agent_only': True}),
+                          ('second-brain', {'tools': ['Read'], 'agent_only': True})):
             (sk / sid).mkdir(parents=True); (sk / sid / 'palverse.json').write_text(json.dumps(conf))
             (sk / sid / 'SKILL.md').write_text(f'---\nname: {sid}\ndescription: The {sid} skill.\n---\n# {sid}\nuse grid_panel.py')
         with unittest.mock.patch.object(RA, 'BRAIN_PROFILES', profiles), unittest.mock.patch.object(RA.skills, 'SKILLS_DIR', str(sk)):
@@ -619,6 +620,19 @@ print(json.dumps({'result': 'The page has a promotion.'}))
             prompt = args[args.index('--append-system-prompt') + 1]
             self.assertIn('AGENT.md does not exist yet', prompt)
             self.assertEqual((env['CLAUDE_CODE_OAUTH_TOKEN'], env['CLAUDE_CONFIG_DIR']), ('oat-token', str(agent / 'claude')))
+            # second-brain: work/brain/ in its workspace, and its workspace's company folder (rules, --add-dir, brief); nothing without the skill
+            company = self.svc.company_brains_root / 'northwind'
+            args, _ = self.svc.brain_args_env(spec(['second-brain']), None, d, agent, 'oat-token')
+            self.assertTrue((agent / 'work' / 'brain').is_dir()); self.assertTrue(company.is_dir())
+            allowed = args[args.index('--allowedTools') + 1:args.index('--disallowedTools')]
+            for t in ('Read', 'Glob', 'Grep', 'Edit', 'Write'): self.assertIn(f'{t}(/{RA.skills.posix(str(company))}/**)', allowed)
+            self.assertEqual(args[args.index('--add-dir') + 1], str(company))
+            self.assertIn(f'company: {company}/', args[args.index('--append-system-prompt') + 1])
+            other = Path(self.tmp.name, 'agents', 'acme', 'ann'); (other / 'work').mkdir(parents=True)
+            args, _ = self.svc.brain_args_env(spec(['website']), None, d, other, 'oat-token')
+            self.assertNotIn('--add-dir', args); self.assertNotIn('company-brains', ' '.join(args)); self.assertFalse((other / 'work' / 'brain').exists())
+            self.assertIsNone(self.svc.brain_access(None, ['second-brain']))
+            with self.assertRaises(RA.GridError): self.svc.company_brain('..')
             # email: only in an agent, with the per-turn mail token Palverse minted and nothing else from skill_env
             mint = {'PALVERSE_API': 'https://palverse.io', 'PALVERSE_TOKEN_MAIL': 'pvs_t.s', 'PATH': '/evil'}
             args, env = self.svc.brain_args_env(spec(['email']), None, d, agent, 'oat-token', mint)

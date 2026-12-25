@@ -44,7 +44,9 @@ export function recentHTML(b, issues) {
   return 'Nothing yet';
 }
 
-export const openIssuesHTML = (b, n) => n ? `<a href="#" data-ia="${esc(b.id)}">${n} open ${n == 1 ? 'issue' : 'issues'} →</a>` : 'None';
+export const openIssuesHTML = (b, n) => n ? `<a href="#" data-ia="${esc(b.id)}">${n} open ${n == 1 ? 'mission' : 'missions'} →</a>` : 'None';
 
 export const OPEN_STATUSES = ['proposed', 'approved', 'open', 'done'];
+// The category shown on a mission.
+export const missionCategory = () => 'Task';
 export const isOpenIssue = x => OPEN_STATUSES.includes(x.status);

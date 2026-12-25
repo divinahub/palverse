@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dotOf, taskIssue, doingHTML, recentHTML, openIssuesHTML, isOpenIssue } from './staff-pop.mjs';
+import { dotOf, taskIssue, doingHTML, recentHTML, openIssuesHTML, isOpenIssue, missionCategory } from './staff-pop.mjs';
 
 const issues = [{ id: 42, status: 'open' }, { id: 7, status: 'closed' }];
 
@@ -32,8 +32,9 @@ test('recent task: last finished task, else last message, else nothing', () => {
   assert.equal(recentHTML({}, issues), 'Nothing yet');
 });
 
+
 test('open issues link filters by assignee', () => {
   assert.equal(openIssuesHTML({ id: 'alex-t1' }, 0), 'None');
-  assert.equal(openIssuesHTML({ id: 'alex-t1' }, 3), '<a href="#" data-ia="alex-t1">3 open issues →</a>');
+  assert.equal(openIssuesHTML({ id: 'alex-t1' }, 3), '<a href="#" data-ia="alex-t1">3 open missions →</a>');
   assert.equal(isOpenIssue({ status: 'done' }) && !isOpenIssue({ status: 'closed' }), true);
 });

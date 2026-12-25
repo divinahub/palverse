@@ -100,3 +100,4 @@ class ExecutionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.tasks.rows[-1]['state'],'failed')
 
 if __name__ == '__main__': unittest.main()
+

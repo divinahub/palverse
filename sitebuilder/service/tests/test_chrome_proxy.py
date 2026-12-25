@@ -74,7 +74,7 @@ class Relay(unittest.IsolatedAsyncioTestCase):
         finally: await r.stop()
 
     async def test_only_the_grid_server_may_use_it(self):
-        r = await self.relay(allowed=('192.0.2.42',))
+        r = await self.relay(allowed=('203.0.113.7',))
         try:
             rd, wr = await asyncio.open_connection('127.0.0.1', r.port)
             wr.write(b'CONNECT example.com:443 HTTP/1.1\r\n\r\n'); await wr.drain()
@@ -97,7 +97,7 @@ class FakeGrid:
     def new(self, profile=None, proxy=None):
         sid = f'{len(self.started) + 1:032x}'; self.live[sid] = proxy; self.started.append((profile, proxy)); return sid
     def close(self, sid): self.live.pop(sid, None)
-    def conf(self): return 'http://192.0.2.42:4444', 'Basic x'
+    def conf(self): return 'http://203.0.113.7:4444', 'Basic x'
 
 
 class ChromeWithProxy(unittest.IsolatedAsyncioTestCase):
@@ -119,7 +119,7 @@ class ChromeWithProxy(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(a['proxy'], '93.184.216.34:8080')  # never the login
         relay = self.svc.relays[a['id']]
         self.assertEqual(self.grid.started[-1], ('pv_x', f'127.0.0.1:{relay.port}'))  # Chrome gets the relay, not the proxy or its login
-        self.assertEqual(relay.allowed, {'192.0.2.42'})  # only the Grid server
+        self.assertEqual(relay.allowed, {'203.0.113.7'})  # only the Grid server
         self.assertNotIn('secret', json.dumps(self.svc.chrome.find_one({'_id': a['id']}), default=str))
         same = await self.new(); self.assertEqual((same['id'], same['reused'], same['proxy']), (a['id'], True, '93.184.216.34:8080'))
         again = await self.new(proxy='93.184.216.34:8080:knym:secret'); self.assertTrue(again['reused'])

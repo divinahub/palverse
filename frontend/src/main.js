@@ -1,3 +1,7 @@
+import { issueAvatar, issueDetails } from './issue-details.js';
+import { closeDialogsOutside } from './dialog-outside.mjs';
+closeDialogsOutside();  // every popup closes on a click outside it
+import { initFeed, monitorFeed, renderFeed } from './live-feed.js';
 // v92: --vh = real visible height (iPhone Safari toolbars), used by popups
 { const sv = () => { const h = (window.visualViewport && visualViewport.height) || innerHeight; const de = document.documentElement, vv = window.visualViewport; de.style.setProperty('--vh', h / 100 + 'px'); de.style.setProperty('--vvt', (vv ? Math.max(0, vv.offsetTop) : 0) + 'px'); de.classList.toggle('kb', !!vv && innerHeight - vv.height > 120); }; sv(); addEventListener('resize', sv); window.visualViewport && (visualViewport.addEventListener('resize', sv), visualViewport.addEventListener('scroll', sv));
   const c = document.createElement('style'); c.textContent = '#hirePop,#mk,#mcP{transform:translateY(var(--vvt,0px))}html.kb #hirePop,html.kb #mcP{align-items:flex-start!important}@media (pointer:coarse){input,select,textarea{font-size:16px!important}}'; document.head.appendChild(c); addEventListener('orientationchange', () => setTimeout(sv, 300)); }
@@ -5,7 +9,7 @@ import { initUpgrade } from './upgrade.js';
 initUpgrade();  // v212: upgrade popup for plan limits
 import { openRemoteAgents } from './remoteagents.js';
 import { openWiring, loadWiring, wireBtn } from './staffwire.js';
-import { DOT, dotOf, doingHTML, recentHTML, openIssuesHTML, isOpenIssue } from './staff-pop.mjs';
+import { DOT, dotOf, doingHTML, recentHTML, openIssuesHTML, isOpenIssue, missionCategory } from './staff-pop.mjs';
 import { openAgentChat } from './agentchat.js';  // the agent popup's Chat button
 import { openSystemSettings } from './systemsettings.js';
 window.__pvOpenSystemSettings = openSystemSettings;  // v418: ⚙ menu → Administration → System Settings (platform owner)
@@ -78,7 +82,7 @@ const pvPop = (btn, pop) => { const close = () => { pop.style.display = 'none'; 
 addEventListener('keydown', e => { if (e.key != 'Escape') return; ['wsP', 'stP', 'mp'].forEach(id => { const x = document.getElementById(id); if (x) x.style.display = 'none'; }); window.closeRoof && closeRoof(); });
 // ---- Issues tracker panel (v34; v132: titles/description/history linkified via shared .pvlk) ----
 let IBOTS = []; const ISS_ICON = '<path d="M9 4h6v3H9z"/><path d="M8 5.5H6.5A1.5 1.5 0 0 0 5 7v12.5A1.5 1.5 0 0 0 6.5 21h11a1.5 1.5 0 0 0 1.5-1.5V7a1.5 1.5 0 0 0-1.5-1.5H16"/><path d="M8.5 12h7M8.5 16h5"/>';
-const IS = { list: [], versions: [], ver: 'all', sgs: ['pending', 'approved', 'open', 'done'], sgOpen: false, types: ['feature', 'bug'], tyOpen: false, open: null, n: null };
+const IS = { list: [], versions: [], ver: 'all', sgs: ['pending', 'approved', 'open', 'done'], sgOpen: false, types: ['feature', 'bug'], tyOpen: false, n: null };
 const ISTL = { proposed: 'Pending approval', approved: 'Approved', open: 'Open', done: 'Done · awaiting review', closed: 'Closed', released: 'Released', rejected: 'Rejected', in_progress: 'Open' };
 const icss = document.createElement('style'); icss.textContent = `#ip{position:fixed;left:10px;top:var(--hb,60px);z-index:7;width:min(420px,calc(100vw - 20px));min-height:min(420px,calc(100vh - var(--hb,60px) - 20px));max-height:calc(100vh - var(--hb,60px) - 20px);overflow:auto;background:rgba(1,25,83,.95);color:#eef;border:1px solid #fff3;border-radius:10px;padding:10px;font:13px system-ui;display:none;box-sizing:border-box}
 #ip .issues-title{display:flex;align-items:center;gap:8px}#ip .issues-title svg{width:18px;height:18px;flex:none}#ip h4{margin:10px 0 4px;font-size:12px;color:#9cd;text-transform:uppercase;letter-spacing:.04em}#ip .it{background:#ffffff10;border-radius:8px;padding:7px 8px;margin:4px 0;cursor:pointer}#ip .it small{color:#9ab}
@@ -86,16 +90,50 @@ const icss = document.createElement('style'); icss.textContent = `#ip{position:f
 #ip .ac{display:flex;flex-wrap:wrap;gap:4px;margin-top:6px;align-items:center}#ip select{-webkit-appearance:none;appearance:none;background:var(--pv-panel);color:#eef;border:1px solid #fff4;border-radius:6px;padding:3px;font-size:12px;max-width:120px}
 #ip button.ok{background:var(--pv-accent)}#ip button.no{background:#9d2a2a}#ip .hd select{min-width:0;flex:1 1 0;max-width:110px;font-size:12px;padding:3px 2px}#ip .hd b{flex:0 1 auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:13px}#ip .hd{display:flex;flex-wrap:wrap;align-items:center;gap:6px;position:sticky;top:-10px;background:rgba(1,25,83,.98);margin:-10px -10px 4px;padding:8px 10px}#ip .hd b{flex:1}
 #issChip.iss-o{border-color:#f4a261!important;box-shadow:0 0 0 1px #f4a261}#issChip.iss-r{border-color:#e5383b!important;box-shadow:0 0 0 1px #e5383b}#issChip .ibd{position:absolute;top:-6px;right:-6px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:8px;background:#e5383b;color:#fff;font:700 10px/16px system-ui;text-align:center;font-style:normal;display:none;box-shadow:0 0 0 2px #0a192d;pointer-events:none}#ip .asg{display:flex;gap:6px;align-items:center;margin:6px 0}#ip .asg button{font-size:12px;padding:3px 10px}#ip .ith{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0}#ip .ith img{width:84px;height:64px;object-fit:cover;border-radius:6px;border:1px solid #fff3;cursor:zoom-in;background:var(--pv-panel)}#ip .atl{background:var(--pv-muted);color:#fff;border-radius:6px;padding:4px 9px;font-size:12px;cursor:pointer}#lbx{position:fixed;inset:0;z-index:90;background:#000c;display:none;align-items:center;justify-content:center;cursor:zoom-out}#lbx img{max-width:94vw;max-height:90vh;border-radius:8px;box-shadow:0 8px 40px #000}#ip .hs{border-left:2px solid #fff3;padding:3px 0 3px 8px;margin:4px 0;font-size:12px}#ip textarea{width:100%;box-sizing:border-box;background:var(--pv-panel);color:#eef;border:1px solid #fff4;border-radius:6px;font:12px system-ui}`;
+icss.textContent += `
+#ip{width:min(510px,calc(100vw - 20px));min-height:0;max-height:calc(100dvh - var(--issue-top,76px) - 12px);padding:16px 18px 18px;border:1px solid transparent;border-radius:18px;background:linear-gradient(145deg,#162653,#09132e 38%,#121a3c) padding-box,linear-gradient(125deg,#b478ff,#63d6ff,#7054de) border-box;box-shadow:0 16px 60px #0007,inset 0 -8px 22px #7344ff20;scrollbar-width:thin;scrollbar-color:#465685 transparent;font:14px/1.4 system-ui;color:#f6f8ff}
+#ip .hd{margin:0;padding:0;position:static;background:none}
+#ip .hd .issues-title{font-size:20px;gap:10px}
+#ip .issues-title svg{width:26px;height:26px;color:#c8a6ff;filter:drop-shadow(0 0 6px #9856ff)}
+#ip button[data-x]{font:24px/1 system-ui;color:#c5d5ff;background:transparent;border:0}
+#ip .pvdesc{display:block;margin:3px 0 15px 36px;color:#bfcef2;font-size:13px}
+#ip .ifilter>span{color:#b9c9ea}
+#ip .sgd>summary{background:#162442;border:1px solid #43567e;padding:8px 12px}
+#ip .ifilter:last-child .sgd>div{right:0;left:auto}
+#ip h4{display:flex;gap:10px;align-items:center;letter-spacing:.05em;color:#a7c7ff;margin:20px 0 10px}
+#ip h4:after{content:'';height:1px;background:#374975;flex:1}
+#ip .it{border:1px solid #32416c;background:linear-gradient(120deg,#182549,#101a37);border-radius:13px;padding:14px;margin:10px 0;overflow-wrap:anywhere}
+#ip .it:hover{border-color:#8877dd}
+#ip .issue-tags{display:flex;align-items:center;gap:6px}
+#ip .tg.awaiting{background:#5a3f10!important;color:#ffd58a!important;border-color:#c9952f!important}#ip .issue-tags small{margin-left:auto;font-variant-numeric:tabular-nums}
+#ip .it small{color:#b1c3e6;font-size:13px}
+#ip .it .issue-link{display:flex;width:100%;justify-content:space-between;gap:8px;text-align:left;font:650 16px/1.35 system-ui;color:#fff;padding:0;margin:8px 0 4px;background:none;border:none;white-space:normal;overflow-wrap:anywhere}
+#ip .issue-link span:last-child{color:#a891ff}
+#ip .it .tg{border-radius:20px;font-size:12px;text-transform:capitalize;padding:2px 10px;margin:0;background:#2a3860;color:#d2ddff}
+#ip .tg.feature{background:#503193;color:#eee1ff}
+#ip .tg.bug,#ip .tg.high{background:#632541;color:#ffbfd4}
+#ip .it .ac{margin:12px 0 0;gap:8px}
+#ip .it button.ok,#ip .it button.no{padding:7px 16px;border-radius:8px;font:600 13px system-ui}
+#ip .it button.ok{background:linear-gradient(120deg,#854cf0,#542abb);border:1px solid #b793ff}
+#ip .it button.no{background:#1d2849;border:1px solid #52658e}
+#ip .it button:hover{filter:brightness(1.25)}
+#ip .it select{padding:6px 8px;font-size:13px}
+#ip .it .ac{flex-wrap:wrap}
+`;
 document.head.appendChild(icss);
 const ip = document.createElement('div'); ip.id = 'ip'; document.body.appendChild(ip);
 function positionMenuPopup(panel, chipId) {
-  const chip = document.getElementById(chipId); if (!chip || !panel.getClientRects().length) return;
+  let chip = document.getElementById(chipId);
+  if (!chip || !panel.getClientRects().length) return;
   const fab = chip.classList.contains('pvfab'), rect = fab ? { left: innerWidth, bottom: 0 } : chip.getBoundingClientRect(), width = panel.getBoundingClientRect().width;  // v156: mobile chat FAB -> panel under the bar, right-aligned
   const left = Math.max(10, Math.min(rect.left, innerWidth - width - 10));
   panel.style.setProperty('left', left + 'px', 'important');
   panel.style.setProperty('right', 'auto', 'important');
   const barBottom = document.querySelector('.bar')?.getBoundingClientRect().bottom ?? rect.bottom;
-  panel.style.setProperty('top', Math.max(rect.bottom, barBottom) + 8 + 'px', 'important');
+  const top = Math.max(rect.bottom, barBottom) + 8 + 'px';
+  panel.style.setProperty('top', top, 'important');
+  if (panel.id === 'ip') panel.style.setProperty('--issue-top', top);
+  if (panel.id === 'feed') panel.style.setProperty('--feed-top', top);
 }
 const positionMenuPopups = () => { for (const [id, chip] of [['ip', 'issChip'], ['feed', 'feedChip'], ['chatp', 'chatChip']]) { const panel = document.getElementById(id); if (panel && getComputedStyle(panel).display != 'none') positionMenuPopup(panel, chip); } };
 addEventListener('resize', positionMenuPopups);
@@ -104,35 +142,35 @@ new ResizeObserver(positionMenuPopups).observe(document.querySelector('.bar'));
 let IARCH = []; const botName = id => id == 'captain' || id == 'owner' ? 'Captain' : (IBOTS.find(b => b.id == id) || {}).name || ((IARCH.find(b => b.id == id) || {}).name ? IARCH.find(b => b.id == id).name + ' (removed)' : '') || id || '—';
 const dt = ts => new Date(ts).toLocaleString('en-GB', { timeZone: 'Asia/Saigon', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 const iapi = (m, u, b) => fetch(u, { method: m, credentials: 'same-origin', headers: { 'content-type': 'application/json' }, body: b ? JSON.stringify(b) : undefined }).then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error || r.status); return j; });
-async function loadIssues() { try { const [a, v] = await Promise.all([iapi('GET', './api/issues'), iapi('GET', './api/versions')]); IS.list = a.issues; IS.versions = v.versions; IS.n = IS.list.filter(x => x.status == 'proposed').length; IS.tot = IS.list.filter(x => !['closed', 'rejected', 'released'].includes(x.status)).length; } catch (e) { IS.n = null; IS.tot = null; }
+async function loadIssues() { try { const [a, v] = await Promise.all([iapi('GET', './api/issues'), iapi('GET', './api/versions')]); IS.list = a.issues;
+  IS.versions = v.versions; IS.n = IS.list.filter(x => x.status == 'proposed').length; IS.tot = IS.list.filter(x => !['closed', 'rejected', 'released'].includes(x.status)).length; } catch (e) { IS.n = null; IS.tot = null; }
   issChipUpd();
   if (window.__pvRobotBoard) window.__pvRobotBoard();  // the Robot room's board follows the Issues
   if (ip.style.display == 'block') renderIP(); }
 const opts = (arr, sel, none) => (none ? `<option value="">${none}</option>` : '') + arr.map(([v, l]) => `<option value="${esc(v)}"${v == sel ? ' selected' : ''}>${esc(l)}</option>`).join('');
 const botOpts = sel => opts(IBOTS.map(b => [b.id, b.name]), sel, 'assignee…');
 const verOpts = sel => opts(IS.versions.filter(v => v.status != 'released').map(v => [v.name, v.name + ' (' + v.status + ')']), sel || (IS.versions.find(v => v.status == 'current') || {}).name);
+let showIssueDetails;
+async function openIssue(id) {
+  const d = IS.list.find(x => x.id === id) || await iapi('GET', './api/issues/' + id).catch(() => null);
+  if (!d) return alert('Mission unavailable.');
+  await window.PV_MEP;
+  showIssueDetails ??= issueDetails({
+    esc, name:botName, avatar:issueAvatar(esc,botName), status:ISTL, bots:()=>IBOTS,
+    versions:()=>IS.versions, role:window.PV_ROLE, back:openIssuesList,
+    save:updated=>{ Object.assign(IS.list.find(x=>x.id===updated.id)||{},updated); loadIssues(); }
+  });
+  ip.style.display = 'none';
+  showIssueDetails(d);
+}
 function renderIP() {
-  if (IS.open != null) { const d = IS.list.find(x => x.id == IS.open); if (!d) { IS.open = null; return renderIP(); }
-    ip.innerHTML = `<div class="hd"><button data-issue-back title="Back to issues" aria-label="Back to issues">◀</button><b>#${d.id} <span class="pvlk">${esc(d.title)}</span></b><button data-x>✕</button></div>
-      <div><span class="tg ${d.type}">${d.type}</span><span class="tg ${d.priority}">${d.priority}</span><span class="tg">${esc(ISTL[d.status] || d.status)}</span><span class="tg">v${esc(d.target_version || '—')}</span></div>
-      <p class="pvlk" style="white-space:pre-wrap;margin:8px 0">${esc(d.description || '(no description)')}</p>${thumbs(d, d.images)}${fchips(d, d.files)}
-      <small>Raised by ${esc(botName(d.raised_by))} · Assignee ${esc(botName(d.assignee))} · ${dt(d.created)}</small>
-      ${IS.own && ['approved', 'open', 'done'].includes(d.status) ? `<div class="asg" data-asg="${d.id}"><small>Assignee</small><select data-ra>${opts(IBOTS.map(b => [b.id, b.name]), d.assignee || 'brain')}</select><button class="ok" data-rs>Change</button></div>` : ''}
-      ${d.status == 'proposed' ? actHTML(d) : ''}
-      ${IS.adm && d.status != 'closed' ? `<div class="ac"><button class="no" data-fcl="${d.id}">Close issue</button></div>` : ''}
-      <h4>History</h4>${d.history.slice().reverse().map(h => `<div class="hs"><small>${dt(h.ts)} · ${esc(botName(h.by))}</small><br>${h.kind == 'status' ? `→ <b>${esc(ISTL[h.to] || h.to)}</b> ` : h.kind == 'edit' ? '✎ ' : '💬 '}<span class="pvlk">${esc(h.text || '')}</span>${h.assignee ? ' · assignee ' + esc(botName(h.assignee)) : ''}${h.target_version ? ' · v' + esc(h.target_version) : ''}${thumbs(d, h.images)}${fchips(d, h.files)}</div>`).join('')}
-      <textarea rows="2" placeholder="Add a comment"></textarea><div class="ac"><button data-cm>Comment</button><label class="atl">📎 Attach<input type="file" data-fi accept="image/png,image/jpeg,image/webp,image/gif,.txt,.md,text/plain,text/markdown" multiple hidden></label><small data-fn></small></div>`;
-  } else {
     const SG = { pending: ['proposed'], approved: ['approved'], open: ['open'], done: ['done'], closed: ['closed', 'released'], rejected: ['rejected'] };
     const L = IS.list.filter(x => IS.types.includes(x.type) && IS.sgs.some(k => SG[k].includes(x.status)) && (!IS.asg || x.assignee == IS.asg));
-    ip.innerHTML = `<div class="hd"><b class="issues-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ISS_ICON}</svg>Issues</b><button data-x>✕</button></div><small class="pvdesc">Track work for your team and AI agents.</small><div class="ifilters"><div class="ifilter"><span>Types</span><details class="sgd" data-tyd ${IS.tyOpen ? 'open' : ''}><summary>${IS.types.length == 1 ? (IS.types[0] == 'feature' ? 'Feature' : 'Bug') : IS.types.length + ' types'} ▾</summary><div>${[['feature', 'Feature'], ['bug', 'Bug']].map(([k, l]) => `<label><input type="checkbox" data-ty="${k}" ${IS.types.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div></details></div><div class="ifilter"><span>Statuses</span><details class="sgd" data-sgd ${IS.sgOpen ? 'open' : ''}><summary>${IS.sgs.length == 6 ? 'All statuses' : IS.sgs.length == 1 ? [['pending', 'Pending'], ['approved', 'Approved'], ['open', 'Open'], ['done', 'Done'], ['closed', 'Closed'], ['rejected', 'Rejected']].find(a => a[0] == IS.sgs[0])[1] : IS.sgs.length + ' statuses'} ▾</summary><div>${[['pending', 'Pending'], ['approved', 'Approved'], ['open', 'Open'], ['done', 'Done'], ['closed', 'Closed'], ['rejected', 'Rejected']].map(([k, l]) => `<label><input type="checkbox" data-sgc="${k}" ${IS.sgs.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div></details></div>${IS.asg ? `<div class="ifilter"><span>Assignee</span><button class="asgf" data-asgx title="Show every assignee">${esc(botName(IS.asg))} ✕</button></div>` : ''}</div>` +
-      (L.length ? Object.keys(ISTL).map(st => { const g = L.filter(x => x.status == st); return g.length ? `<h4>${ISTL[st]} (${g.length})</h4>` + g.map(d => `<div class="it" data-id="${d.id}"><span class="tg ${d.type}">${d.type}</span><span class="tg ${d.priority}">${d.priority}</span><b>#${d.id} <span class="pvlk">${esc(d.title)}</span></b><br><small>by ${esc(botName(d.raised_by))}${d.assignee ? ' · → ' + esc(botName(d.assignee)) : ''} · v${esc(d.target_version || '—')}</small>${st == 'proposed' ? actHTML(d) : st == 'done' ? `<div class="ac" data-act="${d.id}"><button class="ok" data-cl>Close</button><button class="no" data-ro>Reopen</button></div>` : ''}</div>`).join('') : ''; }).join('') : '<p><small>No issues yet.</small></p>');
-  } }
-const fsz = n => n < 1024 ? n + ' B' : (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
-const fchips = (d, fs) => fs && fs.length ? `<div class="ifl">${fs.map(x => `<button class="fch" data-tf="${esc(x.id)}" data-iss="${d.id}" data-fname="${esc(x.name)}" title="Preview ${esc(x.name)}">📄 ${esc(x.name)} <small>${fsz(x.size || 0)}</small></button>`).join('')}</div>` : '';
+    ip.innerHTML = `<div class="hd"><b class="issues-title"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ISS_ICON}</svg>Missions</b><button data-x aria-label="Close Missions">×</button></div><small class="pvdesc">Track work for your team and AI agents.</small><div class="ifilters"><div class="ifilter"><span>Types</span><details class="sgd" data-tyd ${IS.tyOpen ? 'open' : ''}><summary>${IS.types.length == 1 ? (IS.types[0] == 'feature' ? 'Feature' : 'Bug') : IS.types.length + ' types'} ▾</summary><div>${[['feature', 'Feature'], ['bug', 'Bug']].map(([k, l]) => `<label><input type="checkbox" data-ty="${k}" ${IS.types.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div></details></div><div class="ifilter"><span>Statuses</span><details class="sgd" data-sgd ${IS.sgOpen ? 'open' : ''}><summary>${IS.sgs.length == 6 ? 'All statuses' : IS.sgs.length == 1 ? [['pending', 'Pending'], ['approved', 'Approved'], ['open', 'Open'], ['done', 'Done'], ['closed', 'Closed'], ['rejected', 'Rejected']].find(a => a[0] == IS.sgs[0])[1] : IS.sgs.length + ' statuses'} ▾</summary><div>${[['pending', 'Pending'], ['approved', 'Approved'], ['open', 'Open'], ['done', 'Done'], ['closed', 'Closed'], ['rejected', 'Rejected']].map(([k, l]) => `<label><input type="checkbox" data-sgc="${k}" ${IS.sgs.includes(k) ? 'checked' : ''}> ${l}</label>`).join('')}</div></details></div>${IS.asg ? `<div class="ifilter"><span>Assignee</span><button class="asgf" data-asgx title="Show every assignee">${esc(botName(IS.asg))} ✕</button></div>` : ''}</div>` +
+      (L.length ? Object.keys(ISTL).map(st => { const g = L.filter(x => x.status == st); return g.length ? `<h4>${ISTL[st]} (${g.length})</h4>` + g.map(d => `<div class="it" data-id="${d.id}"><div class="issue-tags"><span class="tg">${missionCategory(d)}</span><span class="tg ${esc(d.type)}">${esc(d.type)}</span><span class="tg ${esc(d.priority)}">${esc(({med:'Medium',high:'High',low:'Low'})[d.priority]||d.priority)}</span>${d.status == 'done' && d.approval ? '<span class="tg awaiting">⏳ Awaiting your approval</span>' : ''}<small>#${d.id}</small></div><button class="issue-link"><span class="pvlk">${esc(d.title)}</span> <span aria-hidden="true">↗</span></button><small>${esc(botName(d.raised_by))} → ${esc(d.assignee?botName(d.assignee):'Unassigned')}${d.target_version?' · v'+esc(d.target_version):''}</small>${st == 'proposed' ? actHTML(d) : st == 'done' ? `<div class="ac" data-act="${d.id}"><button class="ok" data-cl>Close</button><button class="no" data-ro>Reopen</button></div>` : ''}</div>`).join('') : ''; }).join('') : '<p><small>No missions yet.</small></p>');
+}
 { const fc = document.createElement('style'); fc.textContent = `.ifl{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}.fch{background:#ffffff1a!important;color:#e8f1fa!important;border:1px solid #ffffff33!important;border-radius:14px!important;padding:4px 10px!important;font-size:12px;cursor:pointer}.fch small{opacity:.7}#ip .ifilters{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0 16px}#ip .ifilter{flex:1;min-width:130px;display:flex;flex-direction:column;gap:6px}#ip .ifilter>span{font-size:12px;color:#9cd;font-weight:600}#ip .asgf{background:#ffffff14;border:1px solid var(--pv-accent);border-radius:8px;padding:6px 10px;color:#fff;font-size:13px;cursor:pointer;text-align:left}#ip .ifilter .sgd>div{left:0;right:auto}.sgd{position:relative}.sgd>summary{list-style:none;cursor:pointer;background:#ffffff14;border:1px solid #ffffff33;border-radius:8px;padding:6px 10px;white-space:nowrap;color:#fff;font-size:13px}.sgd>summary::-webkit-details-marker{display:none}.sgd>div{position:absolute;right:0;top:calc(100% + 4px);z-index:5;background:var(--pv-bg2,#011953);border:1px solid var(--pv-accent);border-radius:10px;padding:6px;min-width:150px;box-shadow:0 8px 24px #000a}.sgd label{display:flex;align-items:center;gap:8px;padding:8px;font-size:14px;color:#eef;cursor:pointer}.sgd input{width:18px;height:18px;margin:0}
 #lbx .tpv{background:#101820;color:#e8f1fa;border-radius:12px;width:min(820px,94vw);max-height:86vh;display:flex;flex-direction:column;box-shadow:0 10px 40px #0008;text-align:left}#lbx .tpv .hd{display:flex;gap:8px;align-items:center;padding:10px 14px;border-bottom:1px solid #ffffff22}#lbx .tpv .hd b{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#lbx .tpv a,#lbx .tpv button{color:#fff;background:var(--pv-accent);border:0;border-radius:8px;padding:6px 10px;text-decoration:none;font-size:13px;cursor:pointer}#lbx .tpv pre{margin:0;padding:14px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:13px/1.5 ui-monospace,Menlo,monospace}`; document.head.appendChild(fc); }
-const thumbs = (d, ims) => ims && ims.length ? `<div class="ith">${ims.map(x => `<img src="./api/issues/${d.id}/images/${esc(x.id)}" alt="${esc(x.name)}" title="${esc(x.name)} · ${x.w}×${x.h}" data-big loading="lazy">`).join('')}</div>` : '';
 const lbx = document.createElement('div'); lbx.id = 'lbx'; document.body.appendChild(lbx); lbx.onclick = () => { lbx.style.display = 'none'; lbx.innerHTML = ''; };
 addEventListener('keydown', e => { if (e.key == 'Escape' && lbx.style.display == 'flex') lbx.onclick(); });
 // text file preview (issue files and chat attachments): always fetched and shown as plain text, never rendered
@@ -150,7 +188,7 @@ document.addEventListener('pointerdown', e => {
 });
 ip.addEventListener('toggle', e => { if (!e.target.matches) return; if (e.target.matches('[data-sgd]')) IS.sgOpen = e.target.open; if (e.target.matches('[data-tyd]')) IS.tyOpen = e.target.open; }, true);
 ip.addEventListener('click', async e => { const t = e.target; if (t.closest('select,textarea,[data-sgd],[data-tyd]')) return;
-  if (t.dataset.x != null) { ip.style.display = 'none'; return; } if (t.closest('[data-issue-back]')) { IS.open = null; return renderIP(); }
+  if (t.dataset.x != null) { ip.style.display = 'none'; return; }
   if (t.closest('[data-asgx]')) { e.stopPropagation(); IS.asg = null; return renderIP(); }
   const ac = t.closest('[data-act]');
   if (ac && (t.dataset.ap != null || t.dataset.rj != null)) { e.stopPropagation(); const id = ac.dataset.act; t.disabled = true;
@@ -158,25 +196,23 @@ ip.addEventListener('click', async e => { const t = e.target; if (t.closest('sel
     return loadIssues(); }
   if (ac && (t.dataset.cl != null || t.dataset.ro != null)) { e.stopPropagation(); const id = ac.dataset.act; const ro = t.dataset.ro != null; let note = ''; if (ro) { note = (prompt('Why reopen? (required)') || '').trim(); if (!note) return; }
     t.disabled = true; try { await iapi('POST', `./api/issues/${id}/${ro ? 'reopen' : 'close'}`, { note }); } catch (er) { alert(er.message); } return loadIssues(); }
-  if (t.dataset.rs != null) { const w = t.closest('[data-asg]'); const to = w.querySelector('[data-ra]').value; const d = IS.list.find(x => x.id == w.dataset.asg); if (!to || (d && d.assignee == to)) return; t.disabled = true;
-    try { await iapi('POST', `./api/issues/${w.dataset.asg}/assign`, { assignee: to }); } catch (er) { alert(er.message); } return loadIssues(); }
-  const fch = t.closest('[data-tf]'); if (fch) { e.stopPropagation(); return prevFile(fch.dataset.iss, fch.dataset.tf, fch.dataset.fname); }
-  if (t.dataset.big != null) { e.stopPropagation(); lbx.innerHTML = `<img src="${t.src}">`; lbx.style.display = 'flex'; return; }
-  if (t.dataset.cm != null) { const v = ip.querySelector('textarea').value.trim(); const fs = [...(ip.querySelector('[data-fi]').files || [])]; if (!v && !fs.length) return; const isTxt = f => /\.(txt|md)$/i.test(f.name), tf = fs.filter(isTxt), imf = fs.filter(f => !isTxt(f));
-    if (imf.length > 3) return alert('Max 3 images'); if (tf.length > 3) return alert('Max 3 text files'); if (tf.some(f => f.size > 200 * 1024)) return alert('Text files must be 200KB or smaller');
-    t.disabled = true; try { const enc = l => Promise.all(l.map(async f => ({ name: f.name, data: await f2b(f) }))); const images = await enc(imf), files = await enc(tf); await iapi('POST', `./api/issues/${IS.open}/comment`, { comment: v, ...(images.length ? { images } : {}), ...(files.length ? { files } : {}) }); } catch (er) { alert(er.message); } return loadIssues(); }
-  const it = t.closest('.it'); if (it && !ac) { IS.open = +it.dataset.id; renderIP(); } });
-window.__pvOpenIssue = id => { IS.open = id; ip.style.display = 'block'; positionMenuPopup(ip, 'issChip'); loadIssues(); };
+  const it = t.closest('.it'); if (it && !ac) openIssue(+it.dataset.id);
+});
+window.__pvOpenIssue = openIssue;
 // staff popup "N open issues →": the Issues list filtered to that assignee and its open statuses
-window.__pvOpenIssuesFor = bid => { IS.asg = bid; IS.open = null; IS.sgs = ['pending', 'approved', 'open', 'done']; IS.types = ['feature', 'bug']; ip.style.display = 'block'; positionMenuPopup(ip, 'issChip'); loadIssues(); };
+window.__pvOpenIssuesFor = bid => { IS.asg = bid; IS.sgs = ['pending', 'approved', 'open', 'done']; IS.types = ['feature', 'bug']; ip.style.display = 'block'; popupOpened('ip'); positionMenuPopup(ip, 'issChip'); loadIssues(); };
 ip.addEventListener('change', e => { if (e.target.dataset.fi != null) { const n = e.target.files.length; ip.querySelector('[data-fn]').textContent = n ? [...e.target.files].map(f => f.name).join(', ') : ''; return; } if (e.target.dataset.ver != null) { IS.ver = e.target.value; renderIP(); } else if (e.target.dataset.ty != null) { const k = e.target.dataset.ty; IS.types = e.target.checked ? [...new Set([...IS.types, k])] : IS.types.filter(x => x != k); IS.tyOpen = true; renderIP(); } else if (e.target.dataset.sgc != null) { const k = e.target.dataset.sgc; IS.sgs = e.target.checked ? [...new Set([...IS.sgs, k])] : IS.sgs.filter(x => x != k); IS.sgOpen = true; renderIP(); } });
 document.addEventListener('pointerdown', e => { if (ip.style.display == 'block' && !ip.contains(e.target) && !e.target.closest('#issChip,#lbx')) ip.style.display = 'none'; });
 function issChipUpd() { const c = document.getElementById('issChip'); if (!c) return; const bd = c.querySelector('.ibd'); bd.textContent = IS.tot > 99 ? '99+' : IS.tot; bd.style.display = IS.tot > 0 ? 'block' : 'none';
-  const t = IS.tot == null ? 'Issues unavailable' : `Issues not closed: ${IS.tot}`; c.title = t; c.dataset.tip = t; c.setAttribute('aria-label', t); }
+  const t = IS.tot == null ? 'Missions unavailable' : `Missions not closed: ${IS.tot}`; c.title = t; c.dataset.tip = t; c.setAttribute('aria-label', t); }
 window.PV_MEP = fetch('./api/me', { credentials: 'same-origin' }).then(r => r.ok ? r.json() : null).catch(() => null); window.PV_MEP.then(m => { IS.own = !!(m && m.tenant && m.tenant.role == 'owner'); IS.adm = !!(m && m.tenant && ['owner', 'admin'].includes(m.tenant.role)); window.PV_ROLE = (m && m.tenant && m.tenant.role) || ''; if (window.PV_ROLE == 'owner' && m.edition != 'self') iapi('GET', './api/members').then(j => { window.PV_MEM = (j.members || []).filter(x => x.status != 'removed').map(x => x.email); }).catch(() => {}); if (ip.style.display == 'block') renderIP(); window.__pvHireVis && window.__pvHireVis(); window.__pvAddVis && window.__pvAddVis(); window.__pvPaintOwners && window.__pvPaintOwners(); }).catch(() => {});
-function openIssuesList() { try { hb(); } catch (er) {} ip.style.display = 'block'; IS.open = null; renderIP(); positionMenuPopup(ip, 'issChip'); loadIssues(); }
-function addIssChip() { const el = document.getElementById('metrics'); if (!el || document.getElementById('issChip')) return; const c = document.createElement('span'); c.id = 'issChip'; c.className = 'chip mchip'; c.style.cursor = 'pointer'; c.tabIndex = 0;
-  c.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ISS_ICON}</svg><i class="ibd"></i>`; c.style.position = 'relative';
+function openIssuesList() {
+  try { hb(); } catch (er) {} ip.style.display = 'block'; popupOpened('ip'); renderIP(); positionMenuPopup(ip, 'issChip'); loadIssues(); }
+// one top-bar popup at a time (Feeds/Chat, the missions list): the one opening says so ('pv-popup'), the others close
+const popupOpened = id => dispatchEvent(new CustomEvent('pv-popup', { detail: id }));
+addEventListener('pv-popup', e => { if (e.detail != 'ip') ip.style.display = 'none'; });
+function addIssChip() { const el = document.getElementById('metrics'); if (!el || document.getElementById('issChip')) return; const c = document.createElement('span'); c.id = 'issChip'; c.className = 'chip mchip mlb'; c.style.cursor = 'pointer'; c.tabIndex = 0;
+  c.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ISS_ICON}</svg><span class="mlbl">Missions</span><i class="ibd"></i>`; c.style.position = 'relative';
   c.onclick = e => { e.stopPropagation(); const o = ip.style.display != 'block'; if (o) openIssuesList(); else ip.style.display = 'none'; c.blur(); };
   el.appendChild(c); issChipUpd(); }
 loadIssues(); setInterval(loadIssues, 60000);
@@ -184,13 +220,16 @@ const loadMetrics = () => fetch('./api/metrics', { cache: 'no-store', credential
 loadMetrics(); setInterval(loadMetrics, 5 * 60 * 1000);
 // v109: the YouTube API units line lives in the Claude agent card (agentstatus.js)
 const hooks = { activity: null, event: null, chat: null };
-let lastIL = 0; function fillUI(data) { IBOTS = data.bots; IARCH = data.archived || []; if (Date.now() - lastIL > 3000) { lastIL = Date.now(); setTimeout(loadIssues, 300); } const T = data.totals; const byId = Object.fromEntries(data.bots.map(b => [b.id, b]));
+let lastIL = 0;
+function fillUI(data) {
+  IBOTS = data.bots; IARCH = data.archived || []; if (Date.now() - lastIL > 3000) { lastIL = Date.now(); setTimeout(loadIssues, 300); } const T = data.totals; const byId = Object.fromEntries(data.bots.map(b => [b.id, b]));
   const stEl = document.getElementById('stats'); if (stEl) stEl.innerHTML = `<span class="chip">Bots ${data.bots.length}</span> <span class="chip">Tasks today ${T.tasksToday}</span> <span class="chip">Msgs today ${T.messagesToday}</span> <span class="chip">Alerts ${T.alerts}</span>`;
-  document.getElementById('items').innerHTML = data.feed.length ? data.feed.map(f => `<div class="item pvlk"><i>${hhmm(f.ts)}</i> <b style="color:${byId[f.bot]?.color}">${esc(byId[f.bot]?.name || f.bot)}</b> <i>${esc(f.type)}</i><br>${esc(f.text)}</div>`).join('') : '<div class="item"><i>No bot events yet. Events appear here live when bots report them.</i></div>'; }
+  renderFeed(data.feed, byId, esc, hhmm); }
 load().then(async data => { fillUI(data); window.__pvSplashOk && window.__pvSplashOk('data'); let A = null; try { window.PV_ME0 = await Promise.race([window.PV_MEP, new Promise(r => setTimeout(r, 4000))]); } catch (e) {}
   STYLE = 'cartoon';  // Robot Office uses the animated robot rig in every edition.
   try { init(data, A); } catch (e) { console.error(e); fail(String(e && e.message || e)); }
   const es = new EventSource('./api/stream');
+  monitorFeed(es);
   const layoutKey = d => d.bots.map(b => [b.id, !!b.default, !!b.office_owner, !!b.staffList?.length].join(':')).sort().join(',');
   const ids0 = layoutKey(data); let rl = null;
   es.addEventListener('metrics', () => { loadMetrics(); window.__pvKM && window.__pvKM(); });
@@ -658,14 +697,11 @@ if (BEACH) {} else if (WS == 'room') {
     body.robot-office.pvt .bar{background:#07183c!important;border-bottom:1px solid #6888cf66;color:white}
     body.robot-office.pvt .bar>.mchip,body.robot-office #pvkm>button{background:#20345b;color:white;border-radius:14px}
     @media(min-width:1050px){
-      body.robot-office.pvt .bar>#robotBrand{display:block!important;font:14px system-ui;white-space:nowrap;padding-right:20px;border-right:1px solid #37517b}
-      #robotBrand b{font-size:21px}
       body.robot-office.pvt .bar>#pvkm{gap:10px}
       body.robot-office #pvkm button:not(.add){flex-basis:100px;min-height:46px}
     }
   `;
   document.head.appendChild(style);
-  document.getElementById('pvlogo')?.insertAdjacentHTML('afterend','<span id="robotBrand" style="display:none"><b>Palverse</b><br>AI Team Office</span>');
   const soft = (parent, w, h, d, color, x, y, z, radius = .06) => {
     const mesh = new THREE.Mesh(new RoundedBoxGeometry(w,h,d,2,radius), mat(color));
     mesh.position.set(x,y,z); mesh.castShadow = mesh.receiveShadow = true; parent.add(mesh); return mesh;
@@ -727,7 +763,8 @@ if (BEACH) {} else if (WS == 'room') {
   const cv = (w, h, draw) => { const c = document.createElement('canvas'); c.width = w; c.height = h; draw(c.getContext('2d'), w, h); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t; };
   const screen = (w, h, x, y, z, rotY, tex) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ map: tex, transparent: true })); m.position.set(x, y, z); m.rotation.y = rotY; S.add(m); return m; };
   furnishOffice({S,box,cyl,soft,screen,cv,front:layout.front});
-  screen(ROOM_HALF*2,9,0,4.5,-8,0,cv(Math.round(ROOM_HALF*2*150),1350,paintWall));
+  // Drawn before the see-through signs on it: sorted by distance, the wall would cover the logo when the camera is on the right.
+  screen(ROOM_HALF*2,9,0,4.5,-8,0,cv(Math.round(ROOM_HALF*2*150),1350,paintWall)).renderOrder = -1;
   soft(S,7.7,.14,.56,'#f8bf90',9.1,3.12,-7.68);
   for (const start of [6,8.4]) {
     for (let i=0;i<5;i++) {
@@ -801,10 +838,10 @@ if (BEACH) {} else if (WS == 'room') {
     g.clearRect(0,0,512,300); g.beginPath(); g.roundRect(5,5,502,290,22);
     g.fillStyle='#102449'; g.fill(); g.strokeStyle='#55adff'; g.lineWidth=6; g.stroke();
     g.fillStyle='#56ff91'; g.font='bold 32px system-ui'; g.fillText('✓',26,49);
-    g.fillStyle='white'; g.fillText('Recent Issues',68,49);
+    g.fillStyle='white'; g.fillText('Recent Missions',68,49);
     g.fillStyle='#38527e'; g.fillRect(28,65,456,2);
     g.font='23px system-ui';
-    if (!recent.length) g.fillText('No issues yet',28,112);
+    if (!recent.length) g.fillText('No missions yet',28,112);
     recent.forEach((d,i) => {
       const y=99+i*34;
       g.fillStyle=done(d)?'#56ff91':d.status==='rejected'?'#ff8499':'#81cfff';
@@ -999,7 +1036,7 @@ function showPersonPop(o) { POPO = o; if (!o) { pop.style.display = 'none'; retu
       <button class="apx" data-px title="Close" aria-label="Close">✕</button></div>
     <div class="apstate"><span class="${tone}"><i></i>${esc(state)}</span>${lastTs ? `<small>Last active ${esc(ago(lastTs))}</small>` : ''}</div>
     <div class="apact"><small>CURRENT ACTIVITY</small><b title="${tip(title)}">${title}</b>${sub ? `<span title="${tip(sub)}">${sub}</span>` : ''}</div>
-    <div class="apstats">${stat(b.tasks || 0, 'Tasks today')}${stat(b.messages || 0, 'Messages')}${stat(iss.length, 'Issues', iss.length ? ` data-ia="${esc(b.id)}" title="Open issues"` : '')}</div>
+    <div class="apstats">${stat(b.tasks || 0, 'Tasks today')}${stat(b.messages || 0, 'Messages')}${stat(iss.length, 'Missions', iss.length ? ` data-ia="${esc(b.id)}" title="Open missions"` : '')}</div>
     ${o.real ? `<div class="aprow"><span>${ic(I.brain)} Brain</span><span>${br ? `${esc(br.name)} <i class="${dotc(br.status)}" title="${esc(br.status || '')}"></i>` : '<em>None yet</em>'}</span></div>
     <div class="aprow"><span>${ic(I.send)} Channel</span><span>${ch ? `${esc(ch.label)}${ch.name ? ` <a href="https://t.me/${encodeURIComponent(ch.name)}" target="_blank" rel="noopener noreferrer" title="Open in Telegram">@${esc(ch.name)}</a>` : ''} <i class="ok"></i>` : '<em>Chat in Palverse only</em>'}</span></div>` : ''}
     ${lead ? `<div class="apbtn"><button class="pri" data-apchat="${esc(b.id)}">${ic(I.chat)} Chat</button>
@@ -1219,10 +1256,20 @@ function frameOffice() {
   setView('overview');
 }
 if (ROBOT_ROOM) frameOffice();
-function focusBot(id) { const b = B[id]; if (!b || !b.pos3) return; const p = staff.find(o => o.b === b && o.real)?.g.position;
+function focusBot(id) { const b = B[id]; if (!b || !b.pos3) return; const o = staff.find(o => o.b === b && o.real), p = o?.g.position;
   const [x,z] = p ? [p.x,p.z] : b.pos3;
-  cam.position.set(x + 2, 3.1, z + 10); ctl.target.set(x, 1.8, z); ctl.update(); ctl.target.y = 1.8; }
-const fh = () => { const m = /focus=(\w+)/.exec(location.hash); if (m) focusBot(m[1]); }; addEventListener('hashchange', fh); fh();
+  cam.position.set(x + 2, 3.1, z + 10); ctl.target.set(x, 1.8, z); ctl.update(); ctl.target.y = 1.8;
+  if (o && ['owner', 'admin'].includes(window.PV_ME?.tenant?.role)) {
+    showPersonPop(null);
+    openAgentChat(window.PV_ME, id);
+  } else if (o) showPersonPop(o);
+}
+function fh(e) {
+  const hash = e ? new URL(e.newURL).hash : location.hash;
+  const m = /^#focus=([\w-]+)$/.exec(hash);
+  if (m) focusBot(m[1]);
+}
+addEventListener('hashchange', fh); fh();
 const onRs = () => { const w = document.documentElement.clientWidth || innerWidth, h = innerHeight; const resized = cam.aspect !== w/h; cam.aspect = w / h; if (ROBOT_ROOM && resized) frameOffice(); cam.updateProjectionMatrix(); R.setSize(w, h); }; addEventListener('resize', onRs); addEventListener('orientationchange', () => setTimeout(onRs, 300)); visualViewport && visualViewport.addEventListener('resize', onRs);
 // staff panel + follow
 const actOf = o => o.real ? workText(o.b) : 'Decorative character';
@@ -1567,16 +1614,16 @@ function pvEarly() { let P = document.getElementById('eaP'); if (!P) { P = docum
 })();
 
 // ===== Live feed and Chat top-menu popups =====
-(() => { const feed = document.getElementById('feed'); if (!feed) return; const h3 = feed.querySelector('h3'), items = document.getElementById('items');
+(() => { const feed = document.getElementById('feed'); if (!feed) return; initFeed(feed);
   const chatp = document.createElement('div'); chatp.id = 'chatp'; chatp.className = 'pvpop'; chatp.innerHTML = '<h3>💬 Chat <span data-pclose title="Close">✕</span></h3><small class="pvdesc">Team chat — @mention an agent to assign work.</small>'; document.body.appendChild(chatp);  // v220: one-line description
   const box = document.createElement('div'); box.id = 'chatbox'; box.innerHTML = '<div id="chato"></div><div id="chatl"></div><div id="chatf"></div>'; chatp.appendChild(box);
   const CH = { msgs: [], mine: [], bots: {}, online: [], since: 0, me: '' }; let view = '';
   // v152: Live feed and Chat are two top-bar icons (next to Issues), each with its own popup in the Issues popup style
-  feed.classList.add('pvpop'); h3.removeAttribute('onclick'); h3.innerHTML = '📡 Live feed <span data-pclose title="Close">✕</span>';
   const POPS = { feed, chat: chatp }, UN = { feed: 0, chat: 0 };
   const badge = () => { for (const k in UN) { const c = document.getElementById(k + 'Chip'); if (!c) continue; const d = c.querySelector('.ibd'); d.textContent = UN[k] > 99 ? '99+' : UN[k]; d.style.display = UN[k] ? 'block' : 'none'; const label = (k == 'feed' ? 'Live feed' : 'Chat') + (UN[k] ? ` · ${UN[k]} unread` : ''); c.title = label; c.dataset.tip = label; c.setAttribute('aria-label', label); } };
-  const openPop = k => { for (const x in POPS) { POPS[x].style.display = x == k ? 'flex' : 'none'; document.getElementById(x + 'Chip')?.setAttribute('aria-expanded', String(x == k)); } ip.style.display = 'none'; view = k; UN[k] = 0; badge(); positionMenuPopup(POPS[k], k + 'Chip');
+  const openPop = k => { for (const x in POPS) { POPS[x].style.display = x == k ? 'flex' : 'none'; document.getElementById(x + 'Chip')?.setAttribute('aria-expanded', String(x == k)); } ip.style.display = 'none'; view = k; UN[k] = 0; popupOpened(k); badge(); positionMenuPopup(POPS[k], k + 'Chip');
     if (k == 'chat') { render(); const l = box.querySelector('#chatl'); l.scrollTop = l.scrollHeight; } };
+  addEventListener('pv-popup', e => { if (!(e.detail in POPS) && view) closePops(); });
   const closePops = () => { for (const x in POPS) { POPS[x].style.display = 'none'; document.getElementById(x + 'Chip')?.setAttribute('aria-expanded', 'false'); } view = ''; };
   addEventListener('keydown', e => { if (e.key == 'Escape') closePops(); });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && view) { UN[view] = 0; badge(); } });
@@ -1586,12 +1633,12 @@ function pvEarly() { let P = document.getElementById('eaP'); if (!P) { P = docum
   const FV_ICON = { feed: '<circle cx="12" cy="12" r="2"/><path d="M16.2 7.8a6 6 0 0 1 0 8.4M7.8 16.2a6 6 0 0 1 0-8.4M19 5a10 10 0 0 1 0 14M5 19A10 10 0 0 1 5 5"/>',
     chat: '<path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/>' };
   const addChips = () => { const ic = document.getElementById('issChip'); if (!ic || document.getElementById('feedChip')) return;
-    for (const [k, t] of [['feed', 'Live feed'], ['chat', 'Chat']]) { const c = document.createElement('span'); c.id = k + 'Chip'; c.className = 'chip mchip pvfc'; c.tabIndex = 0; c.title = t; c.dataset.tip = t; c.setAttribute('aria-label', t); c.setAttribute('role', 'button'); c.setAttribute('aria-controls', POPS[k].id); c.setAttribute('aria-expanded', String(view == k));
-      c.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${FV_ICON[k]}</svg><i class="ibd"></i>`;
+    for (const [k, t, l] of [['feed', 'Live feed', 'Feeds'], ['chat', 'Chat', 'Chat']]) { const c = document.createElement('span'); c.id = k + 'Chip'; c.className = 'chip mchip pvfc mlb'; c.tabIndex = 0; c.title = t; c.dataset.tip = t; c.setAttribute('aria-label', t); c.setAttribute('role', 'button'); c.setAttribute('aria-controls', POPS[k].id); c.setAttribute('aria-expanded', String(view == k));
+      c.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${FV_ICON[k]}</svg><span class="mlbl">${l}</span><i class="ibd"></i>`;
       c.onclick = e => { e.stopPropagation(); view == k ? closePops() : openPop(k); c.blur(); }; c.onkeydown = e => { if (e.key == 'Enter' || e.key == ' ') { e.preventDefault(); c.click(); } }; ic.before(c); }
     badge(); };
   addChips(); new MutationObserver(addChips).observe(document.querySelector('.bar') || document.body, { childList: true, subtree: true });
-  { const c = document.createElement('style'); c.textContent = '#feed.pvpop,#chatp{position:fixed!important;left:10px!important;right:auto!important;top:var(--hb,60px)!important;bottom:auto!important;z-index:7;width:min(420px,calc(100vw - 20px))!important;height:min(520px,calc(100vh - var(--hb,60px) - 20px))!important;min-height:0!important;max-height:none!important;background:rgba(1,25,83,.95);color:#eef;border:1px solid #fff3;border-radius:10px;padding:10px;font:13px system-ui;display:none;flex-direction:column;overflow:hidden;box-sizing:border-box}'
+  { const c = document.createElement('style'); c.textContent = '#chatp{position:fixed!important;left:10px!important;right:auto!important;top:var(--hb,60px)!important;bottom:auto!important;z-index:7;width:min(420px,calc(100vw - 20px))!important;height:min(520px,calc(100vh - var(--hb,60px) - 20px))!important;min-height:0!important;max-height:none!important;background:rgba(1,25,83,.95);color:#eef;border:1px solid #fff3;border-radius:10px;padding:10px;font:13px system-ui;display:none;flex-direction:column;overflow:hidden;box-sizing:border-box}'
     + '.pvpop>h3{display:flex;align-items:center;gap:6px;margin:0 0 8px;font-size:15px;cursor:default}.pvpop [data-pclose]{margin-left:auto;cursor:pointer;padding:0 6px;font-size:16px;color:#cde}#feed.pvpop #items{flex:1;min-height:0;overflow:auto}'
     + '#chatp #chatbox{flex:1;min-height:0;display:flex!important;flex-direction:column}#chatp #chatl{flex:1;min-height:0!important;max-height:none!important;overflow:auto}'
     + '.pvfc{cursor:pointer;position:relative}.pvfc .ibd{position:absolute;top:-6px;right:-6px;min-width:16px;height:16px;padding:0 4px;box-sizing:border-box;border-radius:8px;background:#e5383b;color:#fff;font:700 10px/16px system-ui;text-align:center;font-style:normal;display:none;box-shadow:0 0 0 2px #0a192d;pointer-events:none}'; document.head.appendChild(c); }
@@ -1647,16 +1694,16 @@ function pvEarly() { let P = document.getElementById('eaP'); if (!P) { P = docum
 {
   const PLUS = ['', ''];
   const P = PLUS[0] + '#trp,#rap,#swp,#pvm,#ip,#feed,#chatp,#mk,#sbp,#insp,#vmp,#bilp,#usgp,#vlt,#pvup,#mp,#eaP,#pfP,#depP,#dpop,#cnp,#chp,#mlp,#mcP,#pvkmPop,#pop,#dispP,#wsP,#stP,#sp,#rf,#wzO';
-  const B = PLUS[1] + '#trp .window,#rap .window,#swp .window,#pvm .w,#ip,#feed.pvpop,#chatp,#mk>.w,#sbp>.w,#insp>.w,#vmp>.w,#vlt>.w,#chp>.w,#mlp>.w,#mcP>.w,#pvup .b,#mp,#dpop,#cnp,#pop,#pvkmPop,#wsP,#eaP .m,#rf';
+  const B = PLUS[1] + '#trp .window,#rap .window,#swp .window,#pvm .w,#chatp,#mk>.w,#sbp>.w,#insp>.w,#vmp>.w,#vlt>.w,#chp>.w,#mlp>.w,#mcP>.w,#pvup .b,#mp,#dpop,#cnp,#pop,#pvkmPop,#wsP,#eaP .m,#rf';
   const c = document.createElement('style'); c.id = 'pvtheme';
   c.textContent = `:is(${P}){--pv-bg:#121a2c;--pv-bg2:#121a2c;--pv-panel:#232d45;--pv-panel2:#1a2337;--pv-muted:#2b3650;--pv-sub:#9fb0cc}`
     + `:is(${B}){background:#121a2c!important;border:1px solid #ffffff1a!important;border-radius:14px!important;box-shadow:0 12px 40px #0009}`
-    + '#ip .hd,#pvm .pbar,.sgd>div{background:#121a2c!important}.sgd>div{border-color:#ffffff1a!important}'
+    + '#pvm .pbar,.sgd>div{background:#121a2c!important}.sgd>div{border-color:#ffffff1a!important}'
     + '#pop,#pvkmPop{color:#e8edf7!important}#pop [style*="color:#123"]{color:#e8edf7!important}#pvkmPop small,#pvkmPop .ds{color:#9fb0cc!important}#depP option{background:#121a2c}';
   const add = () => document.head.appendChild(c); add(); addEventListener('load', add); }  // re-append after the panels inject their own styles
 // v73: auto-reload open tabs when a new office.js version is deployed (so stale tabs never keep old styles)
 { const myV = (new URL(import.meta.url).searchParams.get('v')) || ''; const chk = async () => { if (document.hidden) return; try { const t = await (await fetch('./?vchk=' + Date.now(), { cache: 'no-store', credentials: 'same-origin' })).text(); const m = t.match(/office\.js\?v=(\d+)/); if (m && myV && m[1] != myV) location.reload(); } catch (e) {} }; setInterval(chk, 60000); document.addEventListener('visibilitychange', () => { if (!document.hidden) chk(); }); }
 
 // v75: admins close an issue from any status
-document.addEventListener('click', async e => { const t = e.target.closest('[data-fcl]'); if (!t) return; e.stopPropagation(); const id = t.dataset.fcl; if (!confirm(`Close issue #${id} now, whatever its status?`)) return; t.disabled = true; try { await iapi('POST', `./api/issues/${id}/close`, { force: true }); } catch (er) { alert(er.message); } loadIssues(); }, true);
+document.addEventListener('click', async e => { const t = e.target.closest('[data-fcl]'); if (!t) return; e.stopPropagation(); const id = t.dataset.fcl; if (!confirm(`Close mission #${id} now, whatever its status?`)) return; t.disabled = true; try { await iapi('POST', `./api/issues/${id}/close`, { force: true }); } catch (er) { alert(er.message); } loadIssues(); }, true);
 

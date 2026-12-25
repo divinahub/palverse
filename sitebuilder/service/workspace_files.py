@@ -2,7 +2,9 @@
 
 The agent can write in its folder while we read it, and this service runs as root, so nothing here follows a link: every folder on
 the way is opened by descriptor with O_NOFOLLOW (no check-then-open on a path), and only plain files are read. Hidden names are
-left out: Palverse removes them before a turn anyway (remote_agents.clean_workspace)."""
+left out: Palverse removes them before a turn anyway (remote_agents.clean_workspace).
+The same functions serve a folder that is not an agent's: Folder(path) means that folder itself (the company brain, docs/agent-brain.md)
+rather than <agent>/work/; it has no AGENT.md."""
 import os, secrets, shutil, stat, time, zipfile, zlib
 from pathlib import Path
 
@@ -18,6 +20,16 @@ class WsError(Exception):
     def __init__(self, code, msg): super().__init__(msg); self.code = code
 
 
+class Folder(os.PathLike):
+    """A root that is the folder itself, not an agent folder with work/ in it."""
+    def __init__(self, path): self.path = os.fspath(path)
+    def __fspath__(self): return self.path
+    def __repr__(self): return f'Folder({self.path!r})'
+
+
+def instructions(agent, ps): return ps == [INSTRUCTIONS] and not isinstance(agent, Folder)
+
+
 def parts(rel):
     """'notes/a.txt' -> ['notes', 'a.txt']; refuses anything that is not a plain path inside the workspace."""
     if not isinstance(rel, str) or '\0' in rel or '\\' in rel or len(rel) > 2000 or rel.startswith('/'): raise WsError(400, 'Invalid path.')
@@ -28,16 +40,16 @@ def parts(rel):
 
 def open_dir(agent, ps, create=False):
     """A descriptor of work/<ps> (the caller closes it). Never goes through a link, also not when work/ itself was swapped."""
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    flags, folder = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, isinstance(agent, Folder)
     try: fd = os.open(agent, flags)
-    except OSError: raise WsError(404, 'This agent has no files yet.')
-    for i, p in enumerate(['work', *ps]):
+    except OSError: raise WsError(404, 'No notes yet.' if folder else 'This agent has no files yet.')
+    for i, p in enumerate(ps if folder else ['work', *ps]):
         try:
             try: new = os.open(p, flags, dir_fd=fd)
             except FileNotFoundError:
                 if not create: raise
                 os.mkdir(p, 0o755, dir_fd=fd); new = os.open(p, flags, dir_fd=fd); like_parent(new, fd)
-        except OSError: raise WsError(404, 'This agent has no files yet.' if i == 0 else 'Folder not found.')
+        except OSError: raise WsError(404, 'This agent has no files yet.' if i == 0 and not folder else 'Folder not found.')
         finally: os.close(fd)
         fd = new
     return fd
@@ -139,9 +151,31 @@ def put_bytes(fd, name, chunks):
         raise
 
 
-def write_text(agent, rel, text):
-    ps = parts(rel); fd = open_dir(agent, ps[:-1], create=True)
-    try: put_bytes(fd, ps[-1], [text.encode()])
+def write_text(agent, rel, text, expect=None):
+    """expect: the file's mtime (ms) when it was opened; it changed since (an agent wrote it) -> 409, nothing written."""
+    ps = parts(rel)
+    if not ps: raise WsError(400, 'Choose a file.')
+    fd = open_dir(agent, ps[:-1], create=True)
+    try:
+        if expect is not None and stamp_in(fd, ps[-1]) not in (None, expect):
+            raise WsError(409, 'This file was changed since you opened it. Copy your text, go back and open it again.')
+        put_bytes(fd, ps[-1], [text.encode()])
+    finally: os.close(fd)
+
+
+def stamp_in(fd, name):
+    try: s = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError: return None
+    return int(s.st_mtime * 1000) if stat.S_ISREG(s.st_mode) else None
+
+
+def stamp(agent, rel):
+    """A file's mtime in ms (what the editor sends back as expect), or None."""
+    ps = parts(rel)
+    if not ps: return None
+    try: fd = open_dir(agent, ps[:-1])
+    except WsError: return None
+    try: return stamp_in(fd, ps[-1])
     finally: os.close(fd)
 
 
@@ -159,7 +193,7 @@ def text_file(agent, rel):
     except UnicodeDecodeError: raise WsError(415, 'This is not a text file (not UTF-8). Download it instead.')
 
 
-def protected(rel): return parts(rel) == [INSTRUCTIONS]
+def protected(rel): return parts(rel) == [INSTRUCTIONS]  # an agent's AGENT.md (a Folder has none: see instructions())
 
 
 def rename(agent, rel, new):
@@ -167,7 +201,7 @@ def rename(agent, rel, new):
     ps = parts(rel)
     if not ps: raise WsError(400, 'Choose a file.')
     if not isinstance(new, str) or not new.strip() or '/' in new or new.strip() != new or parts(new) != [new]: raise WsError(400, 'Give it a name without "/" (not starting with a dot).')
-    if ps == [INSTRUCTIONS] or (len(ps) == 1 and new == INSTRUCTIONS): raise WsError(409, 'AGENT.md holds the agent’s instructions: it keeps its name.')
+    if instructions(agent, ps) or instructions(agent, ps[:-1] + [new]): raise WsError(409, 'AGENT.md holds the agent’s instructions: it keeps its name.')
     fd = open_dir(agent, ps[:-1])
     try:
         try: os.stat(new, dir_fd=fd, follow_symlinks=False); raise WsError(409, f'{new} already exists here.')
@@ -182,7 +216,7 @@ def delete(agent, rel):
     """Delete one file (never AGENT.md; a link is removed, not followed)."""
     ps = parts(rel)
     if not ps: raise WsError(400, 'Choose a file.')
-    if ps == [INSTRUCTIONS]: raise WsError(409, 'AGENT.md holds the agent’s instructions: edit it instead.')
+    if instructions(agent, ps): raise WsError(409, 'AGENT.md holds the agent’s instructions: edit it instead.')
     fd = open_dir(agent, ps[:-1])
     try:
         try: s = os.stat(ps[-1], dir_fd=fd, follow_symlinks=False)

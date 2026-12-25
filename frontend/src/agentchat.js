@@ -1,7 +1,7 @@
 // Agents → Chat (workspace owner/admin): talk to one of your agents, in a window that looks like the computer terminal
 // (computerterminal.js). It works like the agent's Telegram chat (api-py/app_chat.py): the same commands (/help, /new, /stop,
 // /status, /automations…), tools and automations, which report back here. Send, Stop, 🗑 = /new.
-import { chatTurn } from './chat-progress.mjs';
+import { chatTurn, chatPrompt } from './chat-progress.mjs';
 import { statusHTML } from './turnstatus.mjs';
 import { md, timeline, ccCss } from './remoteagents.js';  // Chat looks as Sessions: the session's steps, tool calls, replies  // – ready │ model │ tokens │ context │ ✓ 3s
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -67,7 +67,7 @@ function render() {
     const details = progress.length ? `<details class="progress" data-progress="${esc(key)}"${expanded.has(key) ? ' open' : ''}>
       <summary>${label} · ${steps} step${steps === 1 ? '' : 's'}</summary>
       ${timeline(progress, false, '', me, { model: st.meta?.model || '' })}</details>` : live ? '<div class="info">Working…</div>' : '';
-    return `<div class="cc">${prompt ? timeline([prompt], false, '', me) : ''}
+    return `<div class="cc">${prompt ? timeline([chatPrompt(prompt)], false, '', me) : ''}
       <div class="cc-who ai">${esc(a?.name || 'agent')}</div>${details}
       ${answer ? result?.error ? `<div class="fail">${esc(answer)}</div>` : `<div class="cc-text">${md(answer)}</div>` : ''}</div>`;
   }, one) : log.map(m => one(m)).join('');

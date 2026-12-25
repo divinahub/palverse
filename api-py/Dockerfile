@@ -4,6 +4,6 @@ WORKDIR /srv
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-noto-core fonts-noto-cjk && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-COPY blobstore.py remote_agents.py staff_wiring.py automations.py mcp_pool.py app.py protocol.py departments.py staff_status.py tenant_admin.py system_settings.py tool_accounts.py data_tools.py agent_manage.py agent_ask.py agent_calendar.py agent_issues.py resource_limits.py webhooks.py public_files.py workspace_files.py devices.py desktop_view.py composio.py netsafe.py accounts.py direct_brain.py onboarding.py app_chat.py ./
+COPY blobstore.py remote_agents.py staff_wiring.py automations.py mcp_pool.py app.py protocol.py departments.py staff_status.py tenant_admin.py system_settings.py tool_accounts.py data_tools.py agent_manage.py agent_ask.py agent_calendar.py agent_issues.py agent_brain.py resource_limits.py webhooks.py public_files.py workspace_files.py devices.py desktop_view.py composio.py netsafe.py accounts.py direct_brain.py onboarding.py app_chat.py ./
 # /app (bots.json, login.html), /site and /secrets are mounted read-only at runtime
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "80", "--proxy-headers", "--forwarded-allow-ips", "*", "--no-server-header", "--no-date-header"]

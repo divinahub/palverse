@@ -113,7 +113,8 @@ Compose, with or without `install.sh`).
 
 ## Documentation
 Guides live in [docs/](docs/): start with [architecture.md](docs/architecture.md), then the feature you care about
-(agent skills, automations, webhooks, channels, mailboxes, billing, ...).
+(agent skills, automations, webhooks, channels, mailboxes, billing, ...). Building a phone app?
+See the [API for mobile apps](docs/mobile-api.md).
 
 ## Contributing
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, tests and the sign-off rule, and the

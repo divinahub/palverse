@@ -61,7 +61,7 @@ body.pv-ob #feedChip,body.pv-ob #chatChip,body.pv-ob #issChip{display:none!impor
 #pvob .btn{padding:9px 16px;border:0;border-radius:9px;background:#3d7bff;color:#fff;font:600 14px system-ui;cursor:pointer}#pvob .btn.sec{background:#ffffff1a}#pvob .btn:disabled{opacity:.55;cursor:default}
 #pvob .err{color:#ff8f8f;margin-top:10px}#pvob .done-all{text-align:center;padding:10px 0}#pvob .done-all b{font-size:30px;display:block}`;
 
-let G = null, me0 = null, busy = false, err = '', pickTool = null, poll = null, view = null, busyMsg = '', obName = null, AP = null, apPick = null, apLinks = new Set(), pair = null, tgTimer = null, pickType = 'claude_code', pickBrain = null, SI = null, keyForm = false, signTimer = null, pickModel = null, waiting = null, appTimer = null;  // waiting: an app whose sign-in tab is open (the step goes on once it is connected)  // pickModel: the open-source model chosen in step 2  // SI: a sign-in in progress {id, type, status, url, code}  // view: a step opened with Back
+let G = null, me0 = null, busy = false, err = '', pickTool = null, poll = null, view = null, busyMsg = '', obName = null, obOwner = null, AP = null, apPick = null, apLinks = new Set(), pair = null, tgTimer = null, pickType = 'claude_code', pickBrain = null, SI = null, keyForm = false, signTimer = null, pickModel = null, waiting = null, appTimer = null;  // waiting: an app whose sign-in tab is open (the step goes on once it is connected)  // pickModel: the open-source model chosen in step 2  // SI: a sign-in in progress {id, type, status, url, code}  // view: a step opened with Back
 
 const staffOf = () => (G && G.boss) || '';
 async function load() { try { const s = await api('GET', ''); G = s.guide || null; } catch (e) { G = null; } return G; }
@@ -244,6 +244,11 @@ function body() {
   const s = (view && G.steps.find(x => x.id === view)) || G.steps.find(x => x.open), dis = busy ? ' disabled' : '';
   if (!s) return `<div class="done-all"><b>🎉</b><h4>You're all set</h4><p class="muted">${esc(G.name)} has a brain, a tool and a first task done. Keep going in Chat, or give ${esc(G.name)} more tools in Agent Settings → Tools.</p></div>
     <div class="row"><button class="btn sec" data-rerun title="Go through the steps again: rename the boss, pick another tool and try another first task">↺ Run again</button><button class="btn" data-close>Close</button></div>`;
+  const team = G.choose_owner, pick = team && (team.find(x => x.id === obOwner) || team.find(x => x.id === G.boss) || team[0]);
+  if (s.id === 'character' && team) return `<h4>Choose your AI boss</h4><p class="muted">This workspace has no Business Owner yet. The Business Owner runs your AI team: choose the agent for it, then its name.</p>
+    <label>Business Owner<select data-owner>${team.map(x => `<option value="${esc(x.id)}"${x === pick ? ' selected' : ''}>${esc(x.name)}${x.role && x.role !== x.name ? ' · ' + esc(x.role) : ''}</option>`).join('')}</select></label>
+    <label>Name<input data-name maxlength="40" value="${esc(obName ?? pick?.name ?? 'Alex')}" autocomplete="off"></label>
+    <div class="row"><button class="btn" data-character${dis}>Save and continue</button></div>`;
   if (s.id === 'character') return `<h4>Meet your AI boss</h4><p class="muted">The Business Owner runs your AI team. Choose a name for your AI boss.</p>
     <label>Name<input data-name maxlength="40" value="${esc(obName ?? G.name ?? 'Alex')}" autocomplete="off"></label>
     <div class="row"><button class="btn" data-character${dis}>Save and continue</button></div>`;
@@ -295,7 +300,7 @@ function bind(root) {
   const away = () => { root.remove(); addEventListener('pv-wiring-closed', () => openOnboarding(me0), { once: true }); };  // back here when Agent Settings closes
   addEventListener('focus', () => { if (AP && AP.groups && document.getElementById('pvob') && !busy) loadApps(); });  // back from a sign-in tab: fresh states
   bindModelHints(root);  // open-source models: the line under the model picker follows the choice
-  root.addEventListener('change', e => { if (e.target.matches('.sign select[name="model"]')) { pickModel = e.target.value; return; } if (!e.target.matches('[data-hide]')) return; G.hidden = e.target.checked; api('POST', '/hide', { hidden: G.hidden }).catch(() => {}); });  // kept on the server
+  root.addEventListener('change', e => { if (e.target.matches('.sign select[name="model"]')) { pickModel = e.target.value; return; } if (e.target.matches('[data-owner]')) { obOwner = e.target.value; obName = null; return draw(); } if (!e.target.matches('[data-hide]')) return; G.hidden = e.target.checked; api('POST', '/hide', { hidden: G.hidden }).catch(() => {}); });  // kept on the server
   root.addEventListener('input', e => { if (e.target.matches('[data-name]')) obName = e.target.value; });
   root.addEventListener('click', e => {
     const pk = e.target.closest('[data-ap-pick]'); if (pk && !busy && !e.target.closest('button')) { apPick = pk.dataset.apPick; draw(); return; }
@@ -308,7 +313,7 @@ function bind(root) {
       return actC(async () => { await wapi('PUT', '/' + encodeURIComponent(staffOf()) + '/channel', { type: 'telegram_bot', token }); await load(); await getPair(); }, 'Connecting the bot…'); }
     if (d.tgPair != null) return actC(getPair);
     if (d.tool) { pickTool = d.tool; if (waiting && waiting !== d.tool) { waiting = null; clearInterval(appTimer); } draw(); return; }
-    if (d.character != null) { const name = root.querySelector('[data-name]').value; return act(() => api('POST', '/character', { name }).then(() => { view = null; })); }
+    if (d.character != null) { const name = root.querySelector('[data-name]').value, agent = root.querySelector('[data-owner]')?.value; return act(() => api('POST', '/character', { name, ...(agent ? { agent } : {}) }).then(() => { view = null; })); }
     if (d.btype) { pickType = d.btype; draw(); return; }
     if (d.backTo) { view = d.backTo; err = ''; draw(); return; }
     if (d.next != null) { view = null; draw(); return; }

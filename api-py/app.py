@@ -331,7 +331,8 @@ async def activity(T, fresh=False):
             async for e in EV.find({'tenant_id': T, 'bot': {'$in': IDS}}, {'_id': 0}).sort([('ts', -1), ('id', -1)]).limit(30)]
     out = {'real': True, 'tenant': T, 'served': datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z'), 'idleAfterMs': None, 'executionStaleAfterMs': 90000,
         'totals': {'bots': len(bots), 'staff': sum(len(b['staffList']) for b in bots), 'tasksToday': sum(b['tasks'] for b in bots),
-                   'messagesToday': sum(b['messages'] for b in bots), 'alerts': alert_n}, 'bots': bots, 'feed': feed, 'archived': [{'id': a['id'], 'name': a['name']} for a in ARCH.values() if a.get('tenant') == T]}
+                   'messagesToday': sum(b['messages'] for b in bots), 'alerts': alert_n,
+                   }, 'bots': bots, 'feed': feed, 'archived': [{'id': a['id'], 'name': a['name']} for a in ARCH.values() if a.get('tenant') == T]}
     act_cache[T] = out; act_at[T] = now_ms(); return out
 
 clients: dict = {}  # queue -> tenant
@@ -385,6 +386,7 @@ async def iss_get(p, T):
     return await ISS.find_one({'id': i, 'tenant_id': T})
 async def iss_list(req, T):
     q = {'tenant_id': T}; qp = req.query_params
+    if re.fullmatch(r'[0-9]{1,18}', qp.get('before') or ''): q['id'] = {'$lt': int(qp['before'])}
     for k, f in (('status', 'status'), ('assignee', 'assignee'), ('version', 'target_version'), ('raised_by', 'raised_by'), ('type', 'type')):
         v = qp.get(k)
         if v: q[f] = {'$in': [('open' if f == 'status' and x == 'in_progress' else x) for x in v.split(',')]}
@@ -607,7 +609,7 @@ async def issues_api(req, p, method, who, role=None):
         await ISS.insert_one(dict(d)); d.pop('_id', None); await iss_event(rb, 'message', f'Proposed {t} #{d["id"]}: {title}', T); return J(201, _pub(d))
     if p.startswith('/api/issues/'):
         parts = p.split('/'); d = await iss_get(p, T)
-        if not d: return J(404, {'error': 'no such issue'})
+        if not d: return J(404, {'error': 'no such mission'})
         act = parts[4] if len(parts) > 4 else ''; n = now_ms(); i = d['id']
         if not act and method == 'GET': return J(200, _pub(d))
         if act == 'images' and method == 'GET' and len(parts) == 6:
@@ -641,8 +643,8 @@ async def issues_api(req, p, method, who, role=None):
             to = o.get('assignee')
             if to not in BIDS: return J(400, {'error': 'unknown assignee', 'valid': BIDS})
             ceo = owner or (who[0] == 'bot' and is_boss(who[1]))  # v50: Alex (CEO) or the Business Owner may assign to anyone, like the owner
-            if d['status'] not in (('proposed', 'approved', 'open', 'done') if ceo else ('approved', 'open')): return J(409, {'error': f'issue is {d["status"]}; only ' + ('proposed/approved/open/done' if ceo else 'approved/open') + ' issues can be reassigned'})
-            if not ceo and d.get('assignee') != who[1]: return J(403, {'error': 'only the current assignee may reassign this issue'})
+            if d['status'] not in (('proposed', 'approved', 'open', 'done') if ceo else ('approved', 'open')): return J(409, {'error': f'mission is {d["status"]}; only ' + ('proposed/approved/open/done' if ceo else 'approved/open') + ' missions can be reassigned'})
+            if not ceo and d.get('assignee') != who[1]: return J(403, {'error': 'only the current assignee may reassign this mission'})
             if to == d.get('assignee'): return J(409, {'error': 'already assigned to ' + to})
             await ISS.update_one({'id': i}, {'$set': {'assignee': to, 'updated': n}, '$push': {'history': {'ts': n, 'by': actor, 'kind': 'edit', 'text': f'reassigned {d.get("assignee") or "-"} → {to}' + (f': {note}' if note else ''), 'assignee': to}}})
             await iss_event(actor, 'message', f'{"Reassigned" if ceo else "Delegated"} #{i}: {d["title"]} → {to}' + (f' ({note})' if note else ''), T)
@@ -654,9 +656,9 @@ async def issues_api(req, p, method, who, role=None):
                 if to not in ISS_ST: return J(400, {'error': 'bad status'})
             else:
                 if to not in ('open', 'done'): return J(403, {'error': 'agents may only set open or done (use close/reopen to review)'})
-                if who[0] == 'bot' and d.get('assignee') != who[1]: return J(403, {'error': 'only the assignee may move this issue'})
+                if who[0] == 'bot' and d.get('assignee') != who[1]: return J(403, {'error': 'only the assignee may move this mission'})
                 ok = {'open': ['approved', 'open'], 'done': ['approved', 'open']}[to]
-                if d['status'] not in ok: return J(409, {'error': f'issue is {d["status"]}; needs approval first' if d['status'] == 'proposed' else f'cannot move from {d["status"]}'})
+                if d['status'] not in ok: return J(409, {'error': f'mission is {d["status"]}; needs approval first' if d['status'] == 'proposed' else f'cannot move from {d["status"]}'})
             await ISS.update_one({'id': i}, {'$set': {'status': to, 'updated': n}, '$push': {'history': {'ts': n, 'by': actor, 'kind': 'status', 'from': d['status'], 'to': to, 'text': note}}})
             b = actor if owner else (d.get('assignee') or d.get('raised_by'))
             if to == 'done': await iss_event(b, 'task_done', f'Done #{i} (awaiting review): {d["title"]}', T)
@@ -664,18 +666,26 @@ async def issues_api(req, p, method, who, role=None):
             return J(200, _pub(await ISS.find_one({'id': i})))
         if act == 'close' and method == 'POST' and (o.get('force') or d['status'] != 'done'):  # v75: admins + Alex may close from any status
             if not ((owner and role in ('owner', 'admin')) or (who[0] == 'bot' and who[1] == 'brain' and T == 'palverse') or who[0] == 'master'):
-                return J(403, {'error': 'only a workspace owner/admin or Alex (brain) can close an issue that is not done'})
-            if d['status'] == 'closed': return J(409, {'error': 'issue is already closed'})
+                return J(403, {'error': 'only a workspace owner/admin or Alex (brain) can close a mission that is not done'})
+            if d['status'] == 'closed': return J(409, {'error': 'mission is already closed'})
             await ISS.update_one({'id': i}, {'$set': {'status': 'closed', 'updated': n, 'closed_by': actor, 'closed_at': n}, '$push': {'history': {'ts': n, 'by': actor, 'kind': 'status', 'from': d['status'], 'to': 'closed', 'text': note or f'closed by {actor} (from {d["status"]})', 'force': True}}})
             await iss_event(actor, 'message', f'Closed #{i} (was {d["status"]})' + (f': {note}' if note else ''), T)
             return J(200, _pub(await ISS.find_one({'id': i})))
         if act in ('close', 'reopen') and method == 'POST':
             if not (owner or (who[0] == 'bot' and who[1] == 'quality')): return J(403, {'error': 'only a member (dashboard) or Ella (quality) can close/reopen'})
-            if d['status'] != 'done': return J(409, {'error': f'issue is {d["status"]}; only done issues can be reviewed'})
+            if d['status'] != 'done': return J(409, {'error': f'mission is {d["status"]}; only done missions can be reviewed'})
             if act == 'reopen' and not note: return J(400, {'error': 'reopen needs a note explaining why'})
             to = 'closed' if act == 'close' else 'open'
-            await ISS.update_one({'id': i}, {'$set': {'status': to, 'updated': n, **({'closed_by': actor, 'closed_at': n} if to == 'closed' else {})}, '$push': {'history': {'ts': n, 'by': actor, 'kind': 'status', 'from': 'done', 'to': to, 'text': note}}})
+            await ISS.update_one({'id': i}, {'$set': {'status': to, 'updated': n, **({'closed_by': actor, 'closed_at': n} if to == 'closed' else {})}, '$unset': {'approval': ''},
+                                             '$push': {'history': {'ts': n, 'by': actor, 'kind': 'status', 'from': 'done', 'to': to, 'text': note, **({'person': True} if owner else {})}}})
             await iss_event(actor, 'message', f'Closed #{i}' + (f': {note}' if note else '') if act == 'close' else f'Reopened #{i}: {note}', T)
+            return J(200, _pub(await ISS.find_one({'id': i})))
+        if act == 'proceed' and method == 'POST':  # ✅ Approve on finished work whose agent asked for a yes: open again
+            if not owner: return J(403, {'error': 'only a member (dashboard) can approve this'})
+            if d['status'] != 'done': return J(409, {'error': f'mission is {d["status"]}; only done missions can be approved to go on'})
+            await ISS.update_one({'id': i}, {'$set': {'status': 'open', 'updated': n}, '$unset': {'approval': ''},
+                                             '$push': {'history': {'ts': n, 'by': actor, 'kind': 'status', 'from': 'done', 'to': 'open', 'text': note or 'Approved: go ahead.', 'person': True}}})
+            await iss_event(actor, 'message', f'Approved #{i}: {d["title"]}', T)
             return J(200, _pub(await ISS.find_one({'id': i})))
         if act in ('approve', 'reject') and method == 'POST':
             if not owner: return J(403, {'error': 'only the owner can approve or reject'})
@@ -708,7 +718,7 @@ async def issues_api(req, p, method, who, role=None):
             return J(200, _pub(await ISS.find_one({'id': i})))
         return J(405, {'error': 'method not allowed'})
     return None
-ISS_CHANGE = re.compile(r'/api/issues/(\d{1,9})(?:/(?:assign|status|close|reopen|approve|reject))?')
+ISS_CHANGE = re.compile(r'/api/issues/(\d{1,9})(?:/(?:assign|status|close|reopen|approve|reject|proceed|(comment)))?')
 async def issues_api_told(req, p, method, who, role=None):
     """issues_api, then the issue's owner and assignee hear of a new assignee or status in their chats (agent_issues.spawn)."""
     m = ISS_CHANGE.fullmatch(p) if method in ('POST', 'PATCH', 'PUT') else None
@@ -718,6 +728,8 @@ async def issues_api_told(req, p, method, who, role=None):
         import agent_issues as AIS
         after = await ISS.find_one({'id': before['id'], 'tenant_id': who[2]}, {'_id': 0}) or {}
         last = (after.get('history') or [{}])[-1]
+        if m[2]:  # a comment
+            return r
         AIS.spawn(sys.modules[__name__], who[2], before, after, actor_of(who), last.get('text') if last.get('kind') == 'status' else '')
     return r
 
@@ -731,6 +743,7 @@ def apply_profile(pr):
             if k == 'name' and b.get('staffList') and b['staffList'][0].get('name') == b.get('name'): b['staffList'][0]['name'] = pr[k]
             b[k] = pr[k]
     if pr.get('staff0') and b.get('staffList'): b['staffList'][0]['name'] = pr['staff0']
+    if pr.get('default'): b['default'] = True  # made the Business Owner (make_boss)
 async def bots_api(req, p, method, who):
     """who: ('owner', email, T) | ('bot', id, T) | ('master', None, T)."""
     owner = who[0] in ('owner', 'master'); T = who[2]; TB = tbots(T); BIDS = [b['id'] for b in TB]
@@ -834,7 +847,7 @@ async def reset_preview(T, role, email):
     if not SELF_HOSTED: items.append({'id': 'look', 'label': 'reset metrics and departments and restart onboarding'})
     brains = [{'id': b['id'], 'name': b.get('name') or b['id']} for b in await reset_brains(A, T)]
     return J(200, {'items': items, 'brains': brains,
-                   'kept': 'Issues, chat history, websites, public files, connectors, MCP servers' + ('' if SELF_HOSTED else ', members and billing') + ' are kept.'})
+                   'kept': 'Missions, chat history, websites, public files, connectors, MCP servers' + ('' if SELF_HOSTED else ', members and billing') + ' are kept.'})
 
 
 async def reset_workspace(T, role, email, confirm, brains=False):
@@ -893,6 +906,12 @@ async def rename_bot(b, T, name=None, staff=None):
         if m: await MA.update_one({'staff': new0}, {'$set': {'staff': new0, 'model': m['model']}}, upsert=True)
     broadcast('activity', await activity(T, True), T); broadcast('issues', {'ts': now_ms()}, T)
     return J(200, {'ok': True, 'bot': {k: b.get(k) for k in ('id', 'name', 'zone')} | {'staff': [x.get('name') for x in b.get('staffList', [])]}})
+async def make_boss(b, T):
+    """A workspace with no Business Owner: this agent becomes it (Onboarding → Name your boss). Kept in its profile (re-applied at start)
+    and, for a custom agent, in bots_extra."""
+    b['default'] = True
+    await BP.update_one({'bot': b['id']}, {'$set': {'bot': b['id'], 'default': True}}, upsert=True)
+    await XB.update_one({'id': b['id']}, {'$set': {'default': True}})
 async def rename_staff(T, role, email, bid, o):
     """Workspace owner/admin renames one of this workspace's agents (AI Staffs → Edit → Agent Settings)."""
     if role not in ('owner', 'admin') and email != OWNER_EMAIL: return J(403, {'error': 'workspace owner or admin only'})
@@ -922,7 +941,7 @@ async def staff_impact(T, role, email, bid):
     if (k := await ISS.count_documents({'tenant_id': T, 'assignee': bid})): keep.append({'n': k, 'label': pl(k, 'issue') + ' (history)'})
     if (k := await CHM.count_documents({'tenant_id': T, 'staff': bid})): keep.append({'n': k, 'label': 'chat ' + pl(k, 'message')})
     act = [x['id'] async for x in ISS.find({'tenant_id': T, 'assignee': bid, 'status': {'$in': ['proposed', 'approved', 'open', 'done']}}, {'id': 1})]
-    blocked = 'the Business Owner cannot be fired' if b.get('default') or bid == 'brain' else ('reassign its active issues first: ' + ', '.join('#' + str(i) for i in act)) if act else ''
+    blocked = 'the Business Owner cannot be fired' if b.get('default') or bid == 'brain' else ('reassign its active missions first: ' + ', '.join('#' + str(i) for i in act)) if act else ''
     return J(200, {'bot': bid, 'kind': kind, 'lose': lose, 'keep': keep, 'blocked': blocked})
 async def fire_custom_agent(T, role, email, bid):
     """Remove an agent from this workspace only (AI Staffs → Delete). The Business Owner, Alex (brain), is left alone."""
@@ -931,7 +950,7 @@ async def fire_custom_agent(T, role, email, bid):
     if not b or BOT_T.get(bid) != T: return J(404, {'error': 'unknown agent'})
     if b.get('default') or bid == 'brain': return J(409, {'error': 'the Business Owner cannot be fired'})
     act =[x['id'] async for x in ISS.find({'tenant_id': T, 'assignee': bid, 'status': {'$in': ['proposed', 'approved', 'open', 'done']}}, {'id': 1})]
-    if act: return J(409, {'error': 'reassign its active issues first: ' + ', '.join('#' + str(i) for i in act)})
+    if act: return J(409, {'error': 'reassign its active missions first: ' + ', '.join('#' + str(i) for i in act)})
     await BA.update_one({'bot': bid}, {'$set': {'bot': bid, 'name': b.get('name'), 'tenant': T, 'archived': True, 'at': now_ms(), 'by': email}}, upsert=True)
     await BT.update_many({'bot': bid, 'revoked': False}, {'$set': {'revoked': True, 'revokedAt': now_ms()}})
     await INV.update_many({'bot': bid, 'status': 'pending'}, {'$set': {'status': 'revoked', 'revoked_at': now_ms()}})
@@ -982,7 +1001,7 @@ async def admin_api(req, p, method, email, T, TS):
             return await rename_bot(b, bt, o.get('name'), o.get('staff'))
         if bid == 'brain': return J(409, {'error': 'Alex (brain) is the default assignee for approvals and cannot be removed'})
         act = [x['id'] async for x in ISS.find({'tenant_id': bt, 'assignee': bid, 'status': {'$in': ['proposed', 'approved', 'open', 'done']}}, {'id': 1})]
-        if act: return J(409, {'error': f'reassign its active issues first: ' + ', '.join('#' + str(i) for i in act), 'issues': act})
+        if act: return J(409, {'error': f'reassign its active missions first: ' + ', '.join('#' + str(i) for i in act), 'issues': act})
         await BA.update_one({'bot': bid}, {'$set': {'bot': bid, 'name': b.get('name'), 'tenant': bt, 'archived': True, 'at': now_ms(), 'by': email}}, upsert=True)
         await BT.update_many({'bot': bid, 'revoked': False}, {'$set': {'revoked': True, 'revokedAt': now_ms()}})
         await INV.update_many({'bot': bid, 'status': 'pending'}, {'$set': {'status': 'revoked', 'revoked_at': now_ms()}})
@@ -1777,6 +1796,7 @@ async def startup():
     await PFL.ensure_indexes(sys.modules[__name__])  # agents' public files (public_files.py)
     await DEVS.ensure_indexes(sys.modules[__name__])  # computers paired with the desktop agent (devices.py)
     await AUT.ensure_indexes(sys.modules[__name__])  # agent automations (scheduled tasks)
+    import agent_brain as ABR; await ABR.ensure_indexes(sys.modules[__name__])  # the second-brain skill's notes (agent_brain.py)
     await MCPP.ensure_indexes(sys.modules[__name__])  # workspace MCP pool
     global VMH; VMH = db.vm_hires; await VMH.create_index([('tenant_id', 1), ('status', 1)])  # v213
     global VMK, VMA; VMK = db.vm_keys; await VMK.create_index([('tenant_id', 1)], unique=True)  # v196: Video Maker
@@ -1968,7 +1988,7 @@ COOKIE = '; Max-Age={}; Path=/; HttpOnly; SameSite=Lax' + ('; Secure' if ORIGINS
 
 # v212: what each plan allows. A plan may set its own `limits`; otherwise id "free" gets LIM_FREE and every paid plan LIM_PAID.
 # Our own workspaces (plan_exempt) have no limits. Existing things over a limit stay; only adding more is refused.
-PLAN_LIM = (('agents', 'AI agents (yours + built-in)', 0, 10000), ('members', 'Members (you included)', 1, 10000), ('issues_day', 'New issues a day', 1, 1_000_000),
+PLAN_LIM = (('agents', 'AI agents (yours + built-in)', 0, 10000), ('members', 'Members (you included)', 1, 10000), ('issues_day', 'New missions a day', 1, 1_000_000),
             ('yt_channels', 'YouTube channels in Customer Insights', 0, 100), ('yt_every_h', 'YouTube checked every (hours)', 1, 168))
 LIM_FREE = {'agents': 5, 'members': 1, 'issues_day': 10, 'yt_channels': 3, 'yt_every_h': 12}
 LIM_PAID = {'agents': 25, 'members': 10, 'issues_day': 100, 'yt_channels': 30, 'yt_every_h': 6}
@@ -2006,7 +2026,7 @@ async def plan_block(T, what, adding=1):
     if used + adding <= L[what]: return None
     nm = dict((k, l) for k, l, *_ in PLAN_LIM)[what]; up = ' Upgrade your plan for more.' if p['id'] == 'free' else ''
     msg = {'agents': f'The {p["name"]} plan allows {L[what]} AI agents (built-in ones count too).', 'members': f'The {p["name"]} plan allows {L[what]} member{"s" if L[what] != 1 else ""} (you included).',
-           'issues_day': f'The {p["name"]} plan allows {L[what]} new issues a day; more can be added after midnight UTC.', 'yt_channels': f'The {p["name"]} plan allows {L[what]} YouTube channel{"s" if L[what] != 1 else ""}.'}[what]
+           'issues_day': f'The {p["name"]} plan allows {L[what]} new missions a day; more can be added after midnight UTC.', 'yt_channels': f'The {p["name"]} plan allows {L[what]} YouTube channel{"s" if L[what] != 1 else ""}.'}[what]
     return J_up(429 if what == 'issues_day' else 402, msg + up, limit=what, allowed=L[what], used=used, name=nm)
 async def files_watch():
     while True:  # vm_audio rows expire after 7 days (TTL index); their files go a day later
@@ -2122,6 +2142,12 @@ async def handle(req: Request, full: str):
         if not rate_ok(rl_key(req)): return too_many()
         import agent_issues as AIS
         return await AIS.api(sys.modules[__name__], req, p, method, tok)
+    if (p == '/api/agent/brain' or p.startswith('/api/agent/brain/')) and req.headers.get('authorization', '').startswith('Bearer pvs_'):
+        tok = await SWR.skill_token_doc(sys.modules[__name__], req, 'brain')  # the second-brain skill: personal and company notes (docs/agent-brain.md)
+        if not tok: return J(401, {'error': 'invalid token'})
+        if not rate_ok(rl_key(req)): return too_many()
+        import agent_brain as ABR
+        return await ABR.api(sys.modules[__name__], req, p, method, tok)
     if p.startswith('/download/') and p[10:] in DEVS.DOWNLOADS and method in ('GET', 'HEAD'):  # the desktop agent, for anyone (deploy copies them into the site's assets)
         from fastapi.responses import FileResponse
         name = p[10:]; path = ROOT + '/assets/' + name
@@ -2223,9 +2249,9 @@ async def handle(req: Request, full: str):
         print('invite claimed', b['id'], flush=True)
         return send(200, dumps({'ok': True, 'bot': b['id'], 'name': b.get('name'), 'tenant': T, 'setup': setup_text(b, T, key)}), {'content-type': 'application/json', 'cache-control': 'no-store', 'set-cookie': session_cookie(em)})
     if self_off(p): return J(404, {'error': 'not found'})  # PV_EDITION=self: features of palverse.io only
-    if not SITE_PAGES and p in ('/early-access', '/api/early-access', '/pricing', '/terms', '/privacy', '/refund', '/learn', '/learn/getting-started', '/learn/credits'):
+    if not SITE_PAGES and p in ('/early-access', '/api/early-access', '/pricing', '/terms', '/privacy', '/refund', '/support', '/learn', '/learn/getting-started', '/learn/credits'):
         return J(404, {'error': 'not found'})
-    if p in ('/pricing', '/terms', '/privacy', '/refund', '/learn', '/learn/getting-started', '/learn/credits'): return send(200, PAGES_HTML, {'content-type': CT['.html'], 'cache-control': 'no-store'})  # v203
+    if p in ('/pricing', '/terms', '/privacy', '/refund', '/support', '/learn', '/learn/getting-started', '/learn/credits'): return send(200, PAGES_HTML, {'content-type': CT['.html'], 'cache-control': 'no-store'})  # v203
     if p.startswith('/f/') and method in ('GET', 'HEAD'): return await PFL.serve(sys.modules[__name__], req, p, method)  # an agent's public file (public_files.py)
     if p == '/api/mail/oauth/callback' and method == 'GET': return await TACC.oauth_callback(sys.modules[__name__], req)  # mailbox sign-in (state binds workspace + agent)
     if p == '/api/mcp/callback' and method == 'GET': return await MCPP.callback(sys.modules[__name__], req)  # MCP server OAuth (state binds workspace + server)
@@ -2272,7 +2298,7 @@ async def handle(req: Request, full: str):
         return r
     want = cookie_val(ck, 'pv_t'); cur = next((t for t in TS if t['id'] == want), None) or next((t for t in TS if t['id'] != ADMIN_T), TS[0]); T, role = cur['id'], cur['role']  # no choice yet: a real workspace before the platform console
     if (cur.get('suspended') and email != OWNER_EMAIL and p.startswith('/api/')
-            and p not in ('/api/me', '/api/tenant', '/api/logout')):  # console: a paused workspace can only switch away or log out
+            and p not in ('/api/me', '/api/tenant', '/api/logout', '/api/account')):  # console: a paused workspace can only switch away or log out
         return J(403, {'error': 'This workspace is paused by Palverse. Contact Palverse to restore it.', 'suspended': True})
     if method in ('POST', 'PUT', 'PATCH', 'DELETE'):
         org = req.headers.get('origin')

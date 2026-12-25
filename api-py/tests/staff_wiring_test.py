@@ -373,6 +373,7 @@ async def main():
     assert len([1 for m, p, b in calls if m == 'POST' and p == '/claude']) == news
     msg = [b for m, p, b in calls if m == 'POST' and p.endswith('/message')][-1]
     assert 'Added skills: email' in msg['prompt'] and msg['brain']['tools'] == ['email', 'remote-chrome', 'shell'] and msg['brain']['profile'] == instances[0]
+    assert (msg['show'], msg['show_who']) == ('check the inbox', 'Sam')  # Chat and Sessions show the person's words, not the notes
     assert not sent()[-1].startswith('🔄')  # nothing reset: no note in the chat
     await send('and again'); await settle()
     assert 'settings changed' not in [b for m, p, b in calls if m == 'POST' and p.endswith('/message')][-1]['prompt']  # said once

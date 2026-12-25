@@ -9,7 +9,10 @@
                   /workspace/export ?path=      download a folder (or everything) as a zip
                   /workspace/imports            POST {path, size, overwrite} -> {id}; then /imports/<id>: PUT ?offset= raw pieces,
                                                 POST unpack, GET progress, DELETE cancel
-The files stream through: nothing is kept here. The agent host does all path checks (sitebuilder/service/workspace_files.py)."""
+The files stream through: nothing is kept here. The agent host does all path checks (sitebuilder/service/workspace_files.py).
+
+/api/wiring/_/company-brain…  the same, for the workspace's company brain (staff None; docs/agent-brain.md): no import, and a save
+                  sends the mtime the note was opened with, so a note an agent changed meanwhile is not overwritten (409)."""
 import asyncio, json, re, time, urllib.error, urllib.parse, urllib.request
 
 PIECE = 8 * 1024 * 1024  # one upload request; the proxies in front of both servers cap a request's size
@@ -42,12 +45,14 @@ def pieces(r):
 
 
 async def owner_api(A, req, sub, method, T, staff, email):
+    """staff None: the company brain (sub still '/workspace…')."""
     if getattr(A, 'SELF_HOSTED', False) and (sub == '/workspace/export' or sub.startswith('/workspace/imports')):
         return A.J(404, {'error': 'Export and import are not part of this edition.'})
+    if staff is None and sub.startswith('/workspace/imports'): return A.J(404, {'error': 'Notes are not imported here.'})
     import remote_agents as RAG
     cfg = RAG.config(A)
     if not cfg: return A.J(503, {'error': 'The agent host is not configured.'})
-    base, q = f'/agent/{T}/{staff}/workspace', urllib.parse.urlencode({'path': str(req.query_params.get('path') or '')})
+    base, q = f'/agent/{T}/{staff}/workspace' if staff else f'/tenant/{T}/company-brain', urllib.parse.urlencode({'path': str(req.query_params.get('path') or '')})
     ask = lambda m, p, data=None, **k: asyncio.to_thread(call_json, cfg, m, base + p, data, **k)
     if method == 'GET' and sub == '/workspace':
         return A.J(*await ask('GET', '?' + q))
@@ -58,7 +63,8 @@ async def owner_api(A, req, sub, method, T, staff, email):
         if sub == '/workspace/text' and isinstance(o.get('text'), str):
             import resource_limits as RL  # a larger file counts against the workspace's space
             if (r := await RL.block(A, T, 'disk', len(o['text'].encode()))): return r
-        body = {'tenant': T, 'path': str(o.get('path') or ''), 'by': email, **({'text': o.get('text')} if sub.endswith('text') else {}), **({'to': o.get('to')} if sub.endswith('rename') else {})}
+        body = {'tenant': T, 'path': str(o.get('path') or ''), 'by': email, **({'text': o.get('text')} if sub.endswith('text') else {}), **({'to': o.get('to')} if sub.endswith('rename') else {}),
+                **({'mtime': o['mtime']} if sub.endswith('text') and isinstance(o.get('mtime'), int) and not isinstance(o.get('mtime'), bool) else {})}
         return A.J(*await ask('PUT' if sub.endswith('text') else 'POST', sub.removeprefix('/workspace'), json.dumps(body).encode()))
     if method == 'GET' and sub in ('/workspace/file', '/workspace/export'):
         from fastapi.responses import StreamingResponse
@@ -66,8 +72,8 @@ async def owner_api(A, req, sub, method, T, staff, email):
         if isinstance(r, dict): return A.J(code, r)
         last = str(req.query_params.get('path') or '').rstrip('/').rsplit('/', 1)[-1]
         if sub.endswith('export'):
-            who = re.sub(r'[^A-Za-z0-9_-]+', '-', staff).strip('-')
-            last = f'{last or who + "-workspace"}-{time.strftime("%Y%m%d")}.zip'
+            who = re.sub(r'[^A-Za-z0-9_-]+', '-', staff).strip('-') + '-workspace' if staff else 'company-brain'
+            last = f'{last or who}-{time.strftime("%Y%m%d")}.zip'
         hdr = {'content-disposition': f"attachment; filename*=UTF-8''{urllib.parse.quote(last, safe='')}", 'cache-control': 'private, no-store',
                'x-content-type-options': 'nosniff', 'content-security-policy': "sandbox; default-src 'none'"}  # always a download: never runs on palverse.io
         if n := r.headers.get('content-length'): hdr['content-length'] = n

@@ -31,6 +31,11 @@ async def main():
     async def of(staff): return (await SW.W(A).find_one({'staff': staff}))['brain']['tools']
     async def pool(): return (await SW.P(A).find_one({'id': 'b1'}))['tools']
 
+    # a turn leaves a retired tool out at once, before the sweep forgets it: the host would refuse the whole message
+    host['up'] = False; assert await SW.offered_tools(A, ['drive', 'email']) == ['drive', 'email']; host['up'] = True  # no list yet: nothing is judged
+    assert await SW.offered_tools(A, ['drive', 'email', 'shell', 'ws-notes']) == ['email', 'shell', 'ws-notes']
+    assert await SW.offered_tools(A, ['drive']) == [] and await of('sam') == ['email', 'drive', 'ws-notes']  # nothing saved
+
     t0 = 1_800_000_000
     assert await SW.sweep_tools(A, t0) == 0 and await of('sam') == ['email', 'drive', 'ws-notes']  # first seen missing: only noted
     assert (await SW.W(A).find_one({'staff': 'sam'}))['brain']['tools_missing'] == {'drive': t0}

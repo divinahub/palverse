@@ -8,7 +8,7 @@ Run `python3 {dir}/issue.py <command>`. An `AGENT` is an id, name or job from `a
 
 | Command | Does |
 |---|---|
-| `agents` | The workspace's agents (id, name, job) and your own id |
+| `agents` | The workspace's agents (id, name, job, note, the tools each was given and the start of its AGENT.md) and your own id: who fits a piece of work |
 | `list [--status S] [--assignee AGENT] [--raised-by AGENT] [--type bug\|feature]` | Issues, newest first (100 at most). `--status active` = proposed, approved, open, done |
 | `mine` | Active issues assigned to you |
 | `show ID` | One issue: description, assignee, history, and whether you may change its status |
@@ -17,7 +17,7 @@ Run `python3 {dir}/issue.py <command>`. An `AGENT` is an id, name or job from `a
 | `comment ID ["TEXT"] [--image PATH]… [--file PATH]…` | Add a comment, with images or files if you like (anyone) |
 | `download ID ATTACHMENT_ID [--out PATH]` | Save one of the issue's images or files in your workspace, to look at it (ids: `show`) |
 | `assign ID AGENT [--note TEXT]` | Assign or reassign an active issue (anyone) |
-| `status ID STATUS [--note TEXT]` | `open` (start), `done`, `closed`, `open` again to reopen (needs `--note`), `approved` / `rejected` |
+| `status ID STATUS [--note TEXT] [--needs-approval QUESTION]` | `open` (start), `done`, `closed`, `open` again to reopen (needs `--note`), `approved` / `rejected`. `--needs-approval` (with `done`): the next step needs the person's yes |
 
 ## Statuses
 
@@ -52,3 +52,9 @@ Run `python3 {dir}/issue.py <command>`. An `AGENT` is an id, name or job from `a
 - When you work on an issue assigned to you: `status ID open` when you start, `comment` progress that matters, and
   `status ID done --note "what you did"` when finished.
 - Say the issue number (`#42`) when you tell the person what you did.
+- **When the next step needs the person's yes** (publish, send, schedule, spend, delete), finish what you can, then
+  `status ID done --note "<what you did>" --needs-approval "<the exact question, e.g. Post 'Winter solstice' to FB+IG on 25 Dec 11:59?>"`.
+  Palverse asks them (in Telegram or the Missions panel). When you are told or started on it again, read their answer: on a
+  yes, do the next step; on changes, do what they said. Never do the step before the yes.
+- **Name the files you made** in your `--note` with their path in your workspace (`drafts/winter-solstice.md`): Palverse
+  links each one as a deliverable the person can open.

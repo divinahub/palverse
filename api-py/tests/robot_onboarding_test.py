@@ -31,6 +31,18 @@ class RobotOnboardingTest(unittest.IsolatedAsyncioTestCase):
         self.app.rename_bot.assert_not_awaited()
         self.app.TEN.update_one.assert_not_awaited()
 
+    async def test_no_owner_chooses_an_agent(self):
+        staff = {'id': 'staff'}
+        self.app.tbots = lambda tenant: [staff, {'id': 'other'}]
+        self.app.make_boss = AsyncMock()
+        code, body = await set_character(self.app, 'demo', 'owner', 'owner', {'name': 'Sam'})
+        self.assertEqual((code, body.get('choose_owner')), (409, True))
+        self.app.make_boss.assert_not_awaited()
+        code, _ = await set_character(self.app, 'demo', 'owner', 'owner', {'name': 'Sam', 'agent': 'staff'})
+        self.assertEqual(code, 200)
+        self.app.make_boss.assert_awaited_once_with(staff, 'demo')
+        self.app.rename_bot.assert_awaited_once_with(staff, 'demo', staff='Sam')
+
 
 if __name__ == '__main__':
     unittest.main()

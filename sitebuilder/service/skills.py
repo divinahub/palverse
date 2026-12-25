@@ -35,7 +35,7 @@ ROLE_TOOLS = {'website': {'tools': [], 'allow': []}}
 
 ID_RE = re.compile(r'^[a-z0-9][a-z0-9-]{1,39}$')
 SKILL_TOOLS = {'Bash', 'Read'}  # a skill runs its own commands and reads its own files; nothing broader
-GRANTS = {'mail', 'video', 'image', 'speech', 'automation', 'airtable', 'supabase', 'chrome', 'manage', 'team', 'colleagues', 'issues', 'desktop', 'insights', 'transcripts'}             # Palverse API scopes a skill may receive a short-lived token for (PALVERSE_TOKEN_<SCOPE>)
+GRANTS = {'mail', 'video', 'image', 'speech', 'automation', 'airtable', 'supabase', 'chrome', 'manage', 'team', 'colleagues', 'issues', 'desktop', 'insights', 'transcripts', 'brain'}             # Palverse API scopes a skill may receive a short-lived token for (PALVERSE_TOKEN_<SCOPE>)
 HOOKS = {'browse_url', 'screenshot'}  # shared behaviours a skill opts into
 RISKS = ('low', 'medium', 'high')
 SAFE_RULES = {'Bash(sleep:*)'}

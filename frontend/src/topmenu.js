@@ -20,14 +20,19 @@ body.pvt .bar{flex-wrap:nowrap!important;overflow:visible;gap:5px!important;alig
 body.pvt .bar{min-height:60px;box-sizing:border-box;padding:10px 12px!important;gap:10px!important}
 body.pvt .bar>#pvlogo{width:40px!important;height:40px!important;margin-right:4px!important;border-radius:10px}
 body.pvt .bar>.mchip{height:40px;min-width:48px;box-sizing:border-box;justify-content:center;padding:8px 10px;border-radius:8px;gap:6px}
-body.pvt .bar>.mchip svg{width:22px;height:22px}body.pvt .bar>.mchip b{margin-right:0;font-size:15px}
+body.pvt .bar>.mchip svg{width:22px;height:22px}body.pvt .bar>.mchip.mlb{flex-direction:column;gap:1px;padding:2px 6px;min-width:54px}body.pvt .bar>.mchip.mlb svg{width:19px;height:19px}.mchip .mlbl{font:600 10px/11px system-ui;white-space:nowrap}
+@media(max-width:700px){body.pvt .bar>.mchip.mlb{min-width:36px;padding:7px}.mchip .mlbl{display:none}}
+body.pvt .bar>.mchip b{margin-right:0;font-size:15px}
 @media(max-width:700px){body.pvt .bar{min-height:56px;padding:8px 6px!important;gap:4px!important}body.pvt .bar>#pvlogo{width:36px!important;height:36px!important;margin-right:0!important}body.pvt .bar>.mchip{height:36px;min-width:36px;padding:7px;gap:4px;flex:none}body.pvt .bar>.mchip svg{width:22px;height:22px}body.pvt #pvq{gap:3px}body.pvt #pvq .q{padding:6px 5px;font-size:12px;gap:3px;min-height:32px}}
-body.pvt .bar>*:not(#pvlogo):not(#robotBrand):not(#pvq):not(#pvkm):not(#issChip):not(#feedChip):not(#chatChip):not(#pvcol):not(#pvexp):not(style){display:none!important}
+body.pvt .bar>*:not(#pvlogo):not(#pvq):not(#pvkm):not(#issChip):not(#feedChip):not(#chatChip):not(#msnChip):not(#pvcol):not(#pvexp):not(style){display:none!important}
 #pvcol,#pvexp{flex:none;width:30px;height:30px;display:flex;align-items:center;justify-content:center;padding:0;background:transparent;border:1px solid #fff3;border-radius:8px;color:#dfe8ff;cursor:pointer}
 #pvcol:hover,#pvexp:hover{background:#ffffff1a;color:#fff}#pvcol svg,#pvexp svg{width:18px;height:18px}#pvcol{margin-left:auto}body.pvt #feedChip~#pvcol{margin-left:4px}
-body.pvt.pvbc .bar{right:auto;border-radius:0 0 14px 0}body.pvt.pvbc .bar>*:not(#pvlogo):not(#pvexp):not(style){display:none!important}body.pvt:not(.pvbc) .bar>#pvexp{display:none!important}
+body.pvt.pvbc .bar{right:auto;border-radius:0 0 14px 0}body.pvt.pvbc .bar>#pvkm,body.pvt.pvbc .bar>#pvcol{display:none!important}body.pvt.pvbc #pvexp{order:1}
+body.pvt:not(.pvbc) .bar>#pvexp{display:none!important}
 body.pvt #pvlogo{cursor:pointer;border-radius:8px;box-shadow:0 0 0 2px var(--pv-accent)}
 body.pvt #feedChip,body.pvt #chatChip{flex:none}@media(max-width:700px){body.pvt>#chatChip.pvfab{position:fixed!important;right:calc(14px + env(safe-area-inset-right,0px));bottom:calc(18px + env(safe-area-inset-bottom,0px));left:auto;top:auto;z-index:8;width:54px!important;height:54px!important;min-width:0;border-radius:50%!important;display:flex!important;align-items:center;justify-content:center;background:#011953!important;border:1px solid #fff4!important;box-shadow:0 4px 16px #0006;margin:0!important;padding:0!important}body.pvt>#chatChip.pvfab svg{width:24px;height:24px}body.pvt>#chatChip.pvfab[aria-expanded=true]{display:none!important}body.pvt>#chatChip.pvfab .ibd{position:absolute;top:-2px;right:-2px}}body.pvt #spBtn{flex:none}body.pvt #issChip{flex:none;position:relative}body.pvt #feedChip{margin-left:auto}
+/* Temporarily hide Chat in the toolbar and as a mobile floating button. */
+body.pvt #chatChip,body.pvt>#chatChip.pvfab{display:none!important}
 #pvq{display:flex;gap:5px;min-width:0;flex:0 1 auto;overflow:hidden}
 #pvq .q{display:flex;align-items:center;gap:4px;white-space:nowrap;background:rgba(255,255,255,.1);border:1px solid #fff2;border-radius:9px;padding:3px 7px;font:600 12px system-ui;color:#dfe8ff}
 #pvq .q small{font:500 10px system-ui;color:#9ab}#pvq .q b{color:#fff}#pvq .q.mid{border-color:#f2c14e;background:#f2c14e22}#pvq .q.mid b{color:#f2c14e}#pvq .q.lo{border-color:#e5383b;background:#e5383b2a}#pvq .q.lo b{color:#ff8a8c}
@@ -229,11 +234,11 @@ export function initTopMenu(me) {
   const barEl = document.querySelector('.bar'), logo = document.getElementById('pvlogo');
   const q = document.createElement('span'); q.id = 'pvq'; const sp = document.getElementById('spBtn'); barEl.insertBefore(q, sp ? sp.nextSibling : logo.nextSibling);
   const mob = matchMedia('(max-width:700px)');  // v156: on phones Chat becomes a floating button (moved to <body>: .bar's backdrop-filter would trap position:fixed)
-  const iss = () => { let after = q; for (const id of ['feedChip', 'chatChip', 'issChip']) { const c = document.getElementById(id); if (!c) continue;
+  const iss = () => { let after = q; for (const id of ['feedChip', 'chatChip', 'issChip', 'msnChip']) { const c = document.getElementById(id); if (!c) continue;
     if (id === 'chatChip') { if (mob.matches) { c.classList.add('pvfab'); if (c.parentElement !== document.body) document.body.appendChild(c); continue; } c.classList.remove('pvfab'); }
     if (c.previousElementSibling !== after) after.after(c); after = c; } };
   iss(); setInterval(iss, 1500); mob.addEventListener ? mob.addEventListener('change', iss) : mob.addListener(iss);
-  // Collapse the top bar to the logo (the button at its right end); the arrow next to the logo opens it again. Kept per browser.
+  // Collapsed: only the metrics are hidden (the logo, Feeds, Chat and Missions stay). Kept per browser.
   const chev = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
   const col = document.createElement('button'); col.id = 'pvcol'; col.type = 'button'; col.title = col.ariaLabel = 'Collapse the top bar'; col.innerHTML = chev('M15 6l-6 6 6 6');
   const exp = document.createElement('button'); exp.id = 'pvexp'; exp.type = 'button'; exp.title = exp.ariaLabel = 'Expand the top bar'; exp.innerHTML = chev('M9 6l6 6-6 6');

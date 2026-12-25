@@ -1,7 +1,7 @@
 """Agents create and manage the workspace's Issues (docs/agent-issues.md). Set 2026-12-16.
 
 The always-on `issues` skill (`issue.py`, scope `issues`) reaches /api/agent/issues with the turn's skill token. Issues are the
-same rows people see in the Issues panel (Mongo `issues`); `raised_by`, `assignee` and history `by` hold agent ids.
+same rows people see in the Missions panel (Mongo `issues`); `raised_by`, `assignee` and history `by` hold agent ids.
 
 - Any agent of the workspace may list, read, create and comment on issues, and assign or reassign any issue that is still
   active (not closed, rejected or released).
@@ -105,7 +105,8 @@ async def download(A, T, d, fid):
     meta = next((a for a in attachments(d) if a['id'] == fid), None) if re.fullmatch(r'[0-9a-f]{32}', fid or '') else None
     f = meta and await A.GFS_FILES.find_one({'filename': fid, 'metadata.tenant_id': T})
     if not f: raise IssueError(404, 'no such attachment on this issue (issue.py show lists them)')
-    data = await (await A.GFS.open_download_stream(f['_id'])).read()
+    try: data = await (await A.GFS.open_download_stream(f['_id'])).read()
+    except FileNotFoundError: raise IssueError(404, f'the bytes of {meta["name"] or fid} are missing on this server: ask the person to attach it again')
     ct = 'image/webp' if meta['kind'] == 'image' else 'text/plain; charset=utf-8'
     return A.send(200, data, {'content-type': ct, 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store',
                               'content-disposition': 'attachment; filename="' + re.sub(r'[^\w .()+-]', '_', meta['name'] or fid) + ('.webp"' if meta['kind'] == 'image' and not str(meta['name']).endswith('.webp') else '"')})
@@ -119,7 +120,8 @@ async def body(A, req, lim=40000):
 async def log(A, T, d, me, entry, s=None, feed=None, skip=()):
     """Record one change in the issue's history (and $set s), post it to the live feed, return the issue as stored."""
     n = A.now_ms()
-    await A.ISS.update_one({'id': d['id'], 'tenant_id': T}, {'$set': {**(s or {}), 'updated': n}, '$push': {'history': {'ts': n, 'by': me, **entry}}})
+    gone = {'$unset': {'approval': ''}} if d.get('approval') and (s or {}).get('status') not in (None, 'done') else {}  # answered: no longer awaiting approval
+    await A.ISS.update_one({'id': d['id'], 'tenant_id': T}, {'$set': {**(s or {}), 'updated': n}, '$push': {'history': {'ts': n, 'by': me, **entry}}, **gone})
     if feed: await A.iss_event(me, *feed, T)  # also tells open panels to reload issues
     else: A.broadcast('issues', {'ts': n}, T)
     after = await A.ISS.find_one({'id': d['id'], 'tenant_id': T}, {'_id': 0})
@@ -152,13 +154,13 @@ def message(A, T, before, after, actor, note, by=None):
     lines, by = [], by or who_name(A, T, actor)
     if before.get('assignee') != after.get('assignee'):
         was = before.get('assignee')
-        lines.append(f'📌 Issue #{i} “{title}” is now assigned to {who_name(A, T, after.get("assignee")) if after.get("assignee") else "nobody"}'
+        lines.append(f'📌 Mission #{i} “{title}” is now assigned to {who_name(A, T, after.get("assignee")) if after.get("assignee") else "nobody"}'
                      + (f' (was {who_name(A, T, was)})' if was else '') + f', by {by}.')
     if before.get('status') != after.get('status'):
-        lines.append(f'🔄 Issue #{i} “{title}”: {before.get("status")} → {after.get("status")}, by {by}.' if not lines
+        lines.append(f'🔄 Mission #{i} “{title}”: {before.get("status")} → {after.get("status")}, by {by}.' if not lines
                      else f'Status: {before.get("status")} → {after.get("status")}.')
     if note: lines.append(f'Note: {clean(note, 300)}')
-    lines.append(f'{after.get("type") or "issue"} · {after.get("priority") or "med"} priority · now {after.get("status")}'
+    lines.append(f'{after.get("type") or "mission"} · {after.get("priority") or "med"} priority · now {after.get("status")}'
                  + (f' · assignee {who_name(A, T, after["assignee"])}' if after.get('assignee') else ''))
     return '\n'.join(lines)
 
@@ -178,8 +180,8 @@ async def changed(A, T, before, after, actor, note='', skip=()):
         wire, ch, chat_id = where
         if role == 'assignee' and A.BOT_T.get(x) == T and actionable(before, after):  # Execute / Reject for an owner or admin of that chat
             name = person(A, x)
-            await send_buttons(A, wire, ch, chat_id, f'{text}\n\n▶️ Execute: {name} works on it now, here, with its brain. ✖️ Reject: the issue is '
-                                                      'rejected. ✅ Close: the issue is closed (nothing to do). Its owner is told either way.', keyboard(after['id']))
+            await send_buttons(A, wire, ch, chat_id, f'{text}\n\n▶️ Execute: {name} works on it now, here, with its brain. ✖️ Reject: the mission is '
+                                                      'rejected. ✅ Close: the mission is closed (nothing to do). Its owner is told either way.', keyboard(after['id']))
         elif role == 'owner' and after.get('status') == 'done' and before.get('status') != 'done':  # the owner reviews: Close or Re-open
             await send_buttons(A, wire, ch, chat_id, f'{text}\n\n✅ Close: it is finished. 🔁 Re-open: send it back to '
                                                       f'{who_name(A, T, after.get("assignee")) if after.get("assignee") else "work"} with your feedback.', review_keyboard(after['id']))
@@ -228,18 +230,18 @@ async def tap(A, wire, i, decision, who, chat_id, user_id=None, email=None):
     whose next message here is the reason for reopening; email: who they are, for the history)."""
     T, me = wire['tenant_id'], wire['staff']; name = person(A, me)
     d = await A.ISS.find_one({'id': i, 'tenant_id': T}, {'_id': 0})
-    if not d: return f'Issue #{i} no longer exists.'
-    if decision in ('shut', 'reopen'): return await review(A, wire, d, decision, who, str(chat_id), user_id, email)
-    if d.get('assignee') != me: return f'Issue #{i} is now assigned to {who_name(A, T, d.get("assignee")) if d.get("assignee") else "nobody"}: nothing done here.'
+    if not d: return f'Mission #{i} no longer exists.'
+    if decision in ('shut', 'reopen', 'yes'): return await review(A, wire, d, decision, who, str(chat_id), user_id, email)
+    if d.get('assignee') != me: return f'Mission #{i} is now assigned to {who_name(A, T, d.get("assignee")) if d.get("assignee") else "nobody"}: nothing done here.'
     if decision in ('no', 'close'):
         to = 'rejected' if decision == 'no' else 'closed'
-        if d['status'] in FINAL: return f'Issue #{i} is already {d["status"]}.'
-        if d['status'] not in FROM[to]: return f'Issue #{i} is {d["status"]}; it cannot be {to} from here.'
+        if d['status'] in FINAL: return f'Mission #{i} is already {d["status"]}.'
+        if d['status'] not in FROM[to]: return f'Mission #{i} is {d["status"]}; it cannot be {to} from here.'
         s = {'status': to, **({'closed_by': me, 'closed_at': A.now_ms()} if to == 'closed' else {})}
         await log(A, T, d, me, {'kind': 'status', 'from': d['status'], 'to': to, 'text': f'{to} by {who} in {name}\'s chat'}, s,
                   ('message', f'{to.capitalize()} #{i}: {d["title"]}'))
-        return f'{"✖️ Rejected" if to == "rejected" else "✅ Closed"} by {who}. Issue #{i} is {to}' + ('; its owner is told.' if d.get('raised_by') not in (me, None) else '.')
-    if d['status'] not in ('approved', 'open'): return f'Issue #{i} is {d["status"]}; only approved or open issues can be executed.'
+        return f'{"✖️ Rejected" if to == "rejected" else "✅ Closed"} by {who}. Mission #{i} is {to}' + ('; its owner is told.' if d.get('raised_by') not in (me, None) else '.')
+    if d['status'] not in ('approved', 'open'): return f'Mission #{i} is {d["status"]}; only approved or open missions can be executed.'
     if (d.get('exec_until') or 0) > A.now_ms(): return f'{name} is already working on #{i}.'
     import staff_wiring as SW  # Execute always asks first: the person's own instructions and ideas for the brain (the next message)
     await SW.C(A).update_one({'wid': wire['id'], 'chat_id': str(chat_id)}, {'$set': {'iss_exec': {'id': i, 'user': str(user_id or ''), 'who': who, 'email': email, 'at': A.now_ms()}}})
@@ -251,7 +253,7 @@ async def start(A, wire, chat_id, d, who, email, instructions):
     """Claim the issue (one run at a time), open it, and start the assignee's turn with the person's instructions. -> what to say."""
     T, me, i, n = wire['tenant_id'], wire['staff'], d['id'], A.now_ms(); name = person(A, me)
     got = await A.ISS.find_one_and_update({'id': i, 'tenant_id': T, 'assignee': me, '$or': [{'exec_until': {'$exists': False}}, {'exec_until': {'$lt': n}}]},
-                                          {'$set': {'exec_until': n + EXEC_HOLD}})
+                                          {'$set': {'exec_until': n + EXEC_HOLD, 'exec_by': me}})
     if not got: return f'{name} is already working on #{i}.'
     by, note = reviewer(A, email, me), f'Execute by {who}. Instructions: {instructions}'
     if d['status'] == 'approved':
@@ -274,12 +276,16 @@ REOPEN_WAIT = 30 * 60000  # ms the chat waits for the reason after 🔁 Re-open
 async def review(A, wire, d, decision, who, chat_id, user_id, email):
     import staff_wiring as SW
     T, i = wire['tenant_id'], d['id']
-    if d['status'] != 'done': return f'Issue #{i} is {d["status"]} now: nothing to review.'
+    if d['status'] != 'done': return f'Mission #{i} is {d["status"]} now: nothing to review.'
     by = reviewer(A, email, wire['staff'])
+    if decision == 'yes':  # ✅ Approve on finished work that waits for a yes: it goes on
+        await log(A, T, d, by, {'kind': 'status', 'from': 'done', 'to': 'open', 'text': f'Approved by {who} in Telegram: go ahead.', 'person': True},
+                  {'status': 'open'}, ('message', f'Approved #{i}: {d["title"]}'), skip=(d.get('raised_by'),))
+        return f'✅ Approved by {who}. ' + (f'{who_name(A, T, d["assignee"])} carries on with mission #{i}.' if d.get('assignee') else f'Mission #{i} is open again.')
     if decision == 'shut':
-        await log(A, T, d, by, {'kind': 'status', 'from': 'done', 'to': 'closed', 'text': f'closed by {who} (reviewed in Telegram)'},
+        await log(A, T, d, by, {'kind': 'status', 'from': 'done', 'to': 'closed', 'text': f'closed by {who} (reviewed in Telegram)', 'person': True},
                   {'status': 'closed', 'closed_by': by, 'closed_at': A.now_ms()}, ('message', f'Closed #{i}: {d["title"]}'), skip=(d.get('raised_by'),))
-        return f'✅ Closed by {who}. Issue #{i} is finished' + ('; its assignee is told.' if d.get('assignee') else '.')
+        return f'✅ Closed by {who}. Mission #{i} is finished' + ('; its assignee is told.' if d.get('assignee') else '.')
     await SW.C(A).update_one({'wid': wire['id'], 'chat_id': chat_id}, {'$set': {'iss_reopen': {'id': i, 'user': str(user_id or ''), 'who': who, 'email': email, 'at': A.now_ms()}}})
     return (f'🔁 {who}, reply here with why #{i} should be reopened: what is wrong or missing. '
             f'It goes to {who_name(A, T, d.get("assignee")) if d.get("assignee") else "the assignee"} as feedback. Send “cancel” to leave it done.')
@@ -309,9 +315,9 @@ async def exec_reply(A, wire, conv, msg):
     if len(how) < 10: return f'Please write a little more for #{i}: what you want, how, your ideas (or “cancel”).'  # still waiting
     await SW.C(A).update_one({'_id': conv['_id']}, {'$unset': {'iss_exec': ''}})
     d = await A.ISS.find_one({'id': i, 'tenant_id': wire['tenant_id']}, {'_id': 0})
-    if not d: return f'Issue #{i} no longer exists.'
-    if d.get('assignee') != wire['staff']: return f'Issue #{i} is now assigned to {who_name(A, wire["tenant_id"], d.get("assignee")) if d.get("assignee") else "nobody"}: not started.'
-    if d['status'] not in ('approved', 'open'): return f'Issue #{i} is {d["status"]} now: not started.'
+    if not d: return f'Mission #{i} no longer exists.'
+    if d.get('assignee') != wire['staff']: return f'Mission #{i} is now assigned to {who_name(A, wire["tenant_id"], d.get("assignee")) if d.get("assignee") else "nobody"}: not started.'
+    if d['status'] not in ('approved', 'open'): return f'Mission #{i} is {d["status"]} now: not started.'
     return await start(A, wire, conv['chat_id'], d, p.get('who') or 'someone', p.get('email'), how)
 
 
@@ -323,50 +329,57 @@ async def reopen_reply(A, wire, conv, msg):
     await SW.C(A).update_one({'_id': conv['_id']}, {'$unset': {'iss_reopen': ''}})
     if A.now_ms() - (p.get('at') or 0) > REOPEN_WAIT: return None  # too late: this is just a message
     T, i, why = wire['tenant_id'], p['id'], clean(msg.text, NOTE_MAX)
-    if why.lower() in CANCEL: return f'OK, issue #{i} stays done.'
-    if len(why) < 3: return f'Issue #{i} stays done: tap 🔁 Re-open again and write what is wrong or missing.'
+    if why.lower() in CANCEL: return f'OK, mission #{i} stays done.'
+    if len(why) < 3: return f'Mission #{i} stays done: tap 🔁 Re-open again and write what is wrong or missing.'
     d = await A.ISS.find_one({'id': i, 'tenant_id': T}, {'_id': 0})
-    if not d or d['status'] != 'done': return f'Issue #{i} is {d["status"] if d else "gone"} now: not reopened.'
+    if not d or d['status'] != 'done': return f'Mission #{i} is {d["status"] if d else "gone"} now: not reopened.'
     by = reviewer(A, p.get('email'), wire['staff'])
-    await log(A, T, d, by, {'kind': 'status', 'from': 'done', 'to': 'open', 'text': f'Feedback from {p.get("who") or "the owner"}: {why}'},
+    await log(A, T, d, by, {'kind': 'status', 'from': 'done', 'to': 'open', 'text': f'Feedback from {p.get("who") or "the owner"}: {why}', 'person': True},
               {'status': 'open'}, ('message', f'Reopened #{i}: {why[:150]}'), skip=(d.get('raised_by'),))
-    return (f'🔁 Issue #{i} is open again with your feedback. '
+    return (f'🔁 Mission #{i} is open again with your feedback. '
             + (f'{who_name(A, T, d["assignee"])} is told and can be started with ▶️ Execute in its chat.' if d.get('assignee') else 'Assign it to an agent to work on it.'))
 
 
 def brief_text(d):
     h = [x for x in d.get('history') or [] if x.get('text') and (x.get('kind') == 'comment' or (x.get('kind') == 'status' and x.get('to') == 'open' and x.get('from') in ('done', 'closed', 'rejected')))][-5:]
-    return (f'Issue #{d["id"]}: {d.get("title")}\nType: {d.get("type")} · priority {d.get("priority")} · raised by {d.get("raised_by")}\n'
+    lead = ''
+    return (lead + f'Issue #{d["id"]}: {d.get("title")}\nType: {d.get("type")} · priority {d.get("priority")} · raised by {d.get("raised_by")}\n'
             f'Description:\n{(d.get("description") or "(none)")[:DESC_MAX]}'
             + ('\nLatest comments:\n' + '\n'.join(f'- {x.get("by")}: {x["text"][:500]}' for x in h) if h else '')
             + ('\nAttachments (read them with issue.py show): ' + ', '.join(x.get('name') or '' for x in (d.get('images') or []) + (d.get('files') or [])) if d.get('images') or d.get('files') else ''))
 
 
-async def execute(A, wire, chat_id, d, who, instructions=''):
+async def execute(A, wire, chat_id, d, who, instructions='', opener=None, tail=None):
     """The assignee's turn in this chat with its brain, as the person who tapped (the chat's owner or admin); afterwards the issue
-    is done (the agent sets it) or keeps the agent's report as a comment."""
+    is done (the agent sets it) or keeps the agent's report as a comment. opener / tail: the first line and the closing steps,
+    for a turn Palverse starts by itself."""
     import staff_wiring as SW
     T, me, i = wire['tenant_id'], wire['staff'], d['id']
+    mine = {'id': i, 'tenant_id': T, 'exec_by': {'$in': [me, None]}}  # release only this run's claim, not a newer assignee's
+    if tail is None:
+        tail = (f'When it is finished, run `issue.py status {i} done --note "<what you did, with the paths of the files you made>"` '
+                f'(add `--needs-approval "<question>"` when the next step needs {who}\'s yes: publishing, sending, scheduling, spending); if you cannot finish, '
+                f'`issue.py comment {i} "<what is done and what is left>"`. End with a short report (links, figures, what is still open).')
     try:
-        text = (f'[Palverse: {who} tapped Execute on issue #{i}, assigned to you. Do it now.]\n{brief_text(d)}\n\n'
+        text = ((opener or f'[Palverse: {who} tapped Execute on issue #{i}, assigned to you. Do it now.]') + f'\n{brief_text(d)}\n\n'
                 + (f'{who}\'s instructions and ideas for this run (follow them; they come before your own ideas):\n<<<\n{instructions}\n>>>\n\n' if instructions else '') +
                 f'Do it as if {who} had asked you in this chat, with your own tools and the usual rules: anything that needs approval '
-                '(emails, risky changes) still asks here. When it is finished, run `issue.py status '
-                f'{i} done --note "<what you did>"`; if you cannot finish, `issue.py comment {i} "<what is done and what is left>"`. '
-                'End with a short report (links, figures, what is still open). (This is not a new message from the person.)')
+                f'(emails, risky changes) still asks here. {tail} (This is not a new message from the person.)')
         run = await SW.resume_turn(A, wire['id'], chat_id, f'[▶️ Execute #{i}] {str(d.get("title"))[:150]}', text)
         if not run:
-            await A.ISS.update_one({'id': i, 'tenant_id': T}, {'$unset': {'exec_until': ''}})
-            await log(A, T, d, me, {'kind': 'comment', 'text': f'Could not start: {person(A, me)} was busy for 15 minutes or has no brain. Tap Execute again later.'})
-            return await SW.tell(A, wire['id'], chat_id, T, f'Issue #{i}: {person(A, me)} could not start (busy for 15 minutes, paused or no brain). Tap ▶️ Execute again later.')
+            await A.ISS.update_one(mine, {'$unset': {'exec_until': '', 'exec_by': ''}})
+            await log(A, T, d, me, {'kind': 'comment',
+                'text': f'Could not start: {person(A, me)} was busy for 15 minutes or has no brain. Tap Execute again later.'})
+            return await SW.tell(A, wire['id'], chat_id, T, f'Mission #{i}: {person(A, me)} could not start (busy for 15 minutes, paused or no brain). Tap ▶️ Execute again later.')
         ctx, task = run
         await asyncio.wait([task])
         ok, reply = ctx.get('outcome') or ('failed', '')
         now = await A.ISS.find_one({'id': i, 'tenant_id': T}, {'_id': 0}) or d
-        await A.ISS.update_one({'id': i, 'tenant_id': T}, {'$unset': {'exec_until': ''}})
+        await A.ISS.update_one(mine, {'$unset': {'exec_until': '', 'exec_by': ''}})
         if now.get('status') == 'open' and (reply or '').strip():  # the agent did not mark it done: keep its report on the issue
             r = reply.strip()
-            await log(A, T, now, me, {'kind': 'comment', 'text': ('Report: ' if ok == 'done' else 'The run failed: ') + (r if len(r) <= DONE_TAIL else r[:DONE_TAIL] + ' …')})
+            await log(A, T, now, me, {'kind': 'comment',
+                'text': ('Report: ' if ok == 'done' else 'The run failed: ') + (r if len(r) <= DONE_TAIL else r[:DONE_TAIL] + ' …')})
     except Exception as e: print('issue execute', i, type(e).__name__, e, flush=True)
 
 
@@ -397,7 +410,7 @@ async def agent_where(A, T, staff):
 
 async def person_where(A, T, x):
     """A person who raised an issue (email; 'captain' = the Palverse owner): the chat they linked to one of the workspace's agents
-    and used last. None when they have none (they see the change in the Issues panel)."""
+    and used last. None when they have none (they see the change in the Missions panel)."""
     import staff_wiring as SW
     email = A.OWNER_EMAIL if x == 'captain' else x
     if '@' not in str(email): return None
@@ -428,13 +441,13 @@ async def api(A, req, p, method, tok):
     sub = p[len('/api/agent/issues'):]
     try:
         if sub == '/agents' and method == 'GET':
-            return J(200, {'you': me, 'agents': [{'id': s, 'name': person(A, s), 'role': job(A, s)} for s in team(A, T)]})
+            return J(200, {'you': me, 'agents': await roster(A, T)})
         if sub == '' and method == 'GET': return J(200, await listing(A, T, me, req.query_params))
         if sub == '' and method == 'POST': return J(201, {'issue': full(A, me, chat, await create(A, T, me, chat, await body(A, req, BIG)))})
         m = re.fullmatch(r'/(\d{1,9})(?:/(comment|assign|status)|/attachments/([0-9a-f]{32}))?', sub)
         if not m: return J(404, {'error': 'unknown issues endpoint'})
         d = await A.ISS.find_one({'id': int(m[1]), 'tenant_id': T}, {'_id': 0})
-        if not d: return J(404, {'error': f'no issue #{m[1]} in this workspace'})
+        if not d: return J(404, {'error': f'no mission #{m[1]} in this workspace'})
         act = m[2]
         if m[3]: return await download(A, T, d, m[3]) if method == 'GET' else J(405, {'error': 'method not allowed'})
         if not act and method == 'GET': return J(200, {'issue': full(A, me, chat, d)})
@@ -446,9 +459,41 @@ async def api(A, req, p, method, tok):
             ims, fls = await attach(A, T, o, d['id'])
             d = await log(A, T, d, me, {'kind': 'comment', 'text': note + asked(chat), **({'images': ims} if ims else {}), **({'files': fls} if fls else {})})
         elif act == 'assign': d = await assign(A, T, me, chat, d, o.get('assignee'), note)
-        else: d = await set_status(A, T, me, chat, d, o.get('status'), note)
+        else: d = await set_status(A, T, me, chat, d, o.get('status'), note, clean(o.get('approval'), NOTE_MAX))
         return J(200, {'issue': full(A, me, chat, d)})
     except IssueError as e: return J(e.code, {'error': str(e)})
+
+
+AGENT_MD_CUT = 1500  # characters of each agent's AGENT.md shown in issue.py agents
+
+
+async def roster(A, T):
+    """issue.py agents: every agent of the workspace with what it is for, so whoever hands out work can match it: its job and
+    note, the tools it was given, and the start of its AGENT.md (its own instructions). A part that cannot be read is left out."""
+    ids = team(A, T)
+    out = [{'id': s, 'name': person(A, s), 'role': job(A, s), **({'note': bot(A, s)['note']} if bot(A, s).get('note') else {})} for s in ids]
+    db = getattr(A, 'db', None)
+    if db is None: return out
+    try:
+        import staff_wiring as SW
+        tools = {w['staff']: (w.get('brain') or {}).get('tools') or [] async for w in SW.W(A).find({'tenant_id': T, 'staff': {'$in': ids}}, {'staff': 1, 'brain.tools': 1})}
+        try: idx = SW.skill_index(await SW.skills_catalog(A, tenant=T))
+        except Exception: idx = {}
+        for x in out:
+            x['tools'] = [{'id': t, 'name': (idx.get(t) or {}).get('label') or t, **({'does': idx[t]['summary']} if (idx.get(t) or {}).get('summary') else {})}
+                          for t in tools.get(x['id'], [])]
+    except Exception as e: print('roster tools', type(e).__name__, e, flush=True)
+    try:
+        import remote_agents as RAG
+        async def md(s):
+            code, d = await RAG.remote(A, 'GET', f'/agent/{T}/{s}/instructions', None, 15)
+            return (d.get('text') or '').strip() if code == 200 and isinstance(d, dict) else ''
+        got = await asyncio.wait_for(asyncio.gather(*(md(x['id']) for x in out), return_exceptions=True), 30)
+        for x, t in zip(out, got):
+            if isinstance(t, str) and t:
+                x['agent_md'] = t if len(t) <= AGENT_MD_CUT else t[:AGENT_MD_CUT] + ' …'
+    except Exception as e: print('roster AGENT.md', type(e).__name__, e, flush=True)
+    return out
 
 
 async def listing(A, T, me, qp):
@@ -472,7 +517,7 @@ def fields(A, o, d=None):
     s = {}
     if d is None or 'title' in o:
         s['title'] = clean(re.sub(r'\s+', ' ', str(o.get('title') or '')), TITLE_MAX)
-        if not s['title']: raise IssueError(400, 'an issue needs a title')
+        if not s['title']: raise IssueError(400, 'a mission needs a title')
     if d is None or 'description' in o: s['description'] = clean(o.get('description'), DESC_MAX)
     if d is None or 'type' in o:
         s['type'] = o.get('type') or 'feature'
@@ -486,7 +531,7 @@ def fields(A, o, d=None):
 async def create(A, T, me, chat, o):
     s = fields(A, o)
     to = agent(A, T, me, o['assignee']) if o.get('assignee') else None
-    if await A.plan_block(T, 'issues_day'): raise IssueError(429, 'the daily limit for new issues is reached; try again tomorrow, or the owner can upgrade the plan')
+    if await A.plan_block(T, 'issues_day'): raise IssueError(429, 'the daily limit for new missions is reached; try again tomorrow, or the owner can upgrade the plan')
     u = await A.VER.find_one({'status': 'current', 'tenant_id': T}) or await A.VER.find_one({'status': 'upcoming', 'tenant_id': T}, sort=[('order', 1)])
     st = 'approved' if for_person(chat) else 'proposed'
     r = await A.CNT.find_one_and_update({'_id': 'issues'}, {'$inc': {'seq': 1}}, upsert=True, return_document=ReturnDocument.AFTER); n = A.now_ms()
@@ -516,7 +561,7 @@ async def edit(A, T, me, chat, d, o):
     keep_i = [a for a in d.get('images') or [] if a.get('id') not in gone] + ims
     keep_f = [a for a in d.get('files') or [] if a.get('id') not in gone] + fls
     if len(keep_i) > ISSUE_IMG_MAX or len(keep_f) > ISSUE_FILE_MAX:
-        raise IssueError(400, f'an issue keeps at most {ISSUE_IMG_MAX} images and {ISSUE_FILE_MAX} files; remove some first, or attach them to a comment')
+        raise IssueError(400, f'a mission keeps at most {ISSUE_IMG_MAX} images and {ISSUE_FILE_MAX} files; remove some first, or attach them to a comment')
     what = list(s) + ([f'{len(ims)} image(s) added'] if ims else []) + ([f'{len(fls)} file(s) added'] if fls else []) + ([f'{len(gone)} attachment(s) removed'] if gone else [])
     if ims or gone: s['images'] = keep_i
     if fls or gone: s['files'] = keep_f
@@ -525,7 +570,7 @@ async def edit(A, T, me, chat, d, o):
 
 
 async def assign(A, T, me, chat, d, who, note):
-    if d['status'] in FINAL: raise IssueError(409, f'#{d["id"]} is {d["status"]}; only active issues can be assigned')
+    if d['status'] in FINAL: raise IssueError(409, f'#{d["id"]} is {d["status"]}; only active missions can be assigned')
     to = agent(A, T, me, who)
     if to == d.get('assignee'): raise IssueError(409, f'#{d["id"]} is already assigned to {person(A, to)}')
     text = f'reassigned {d.get("assignee") or "-"} → {to}' + (f': {note}' if note else '') + asked(chat)
@@ -533,20 +578,57 @@ async def assign(A, T, me, chat, d, who, note):
                      ('message', f'Assigned #{d["id"]}: {d["title"]} → {person(A, to)}' + (f' ({note})' if note else '')))
 
 
-async def set_status(A, T, me, chat, d, to, note):
+async def set_status(A, T, me, chat, d, to, note, ask=''):
+    """ask: done, but the person's yes is needed before the next step (issue.py status N done --needs-approval "<question>")."""
     to = {'in_progress': 'open', 'reopen': 'open', 'start': 'open'}.get(to, to)
     if to not in AGENT_ST: raise IssueError(400, 'status is one of ' + ', '.join(AGENT_ST))
+    if ask and to != 'done': raise IssueError(400, '--needs-approval goes with done: the work so far is finished and waits for a yes')
     if not may_change(d, me, chat):
         raise IssueError(403, f'only the owner of #{d["id"]} ({d.get("raised_by") or "-"}) or its assignee ({d.get("assignee") or "nobody"}) may change its status; '
                               'comment, or ask one of them')
     fr = d['status']
     if to == fr: raise IssueError(409, f'#{d["id"]} is already {fr}')
     if fr == 'proposed' and to in ('approved', 'rejected') and not for_person(chat):
-        raise IssueError(403, 'approving or rejecting a proposed issue is for the workspace owner or an admin: they do it in the Issues panel, or ask you in their chat')
+        raise IssueError(403, 'approving or rejecting a proposed mission is for the workspace owner or an admin: they do it in the Missions panel, or ask you in their chat')
     if fr not in FROM[to]: raise IssueError(409, f'#{d["id"]} is {fr}; ' + ('it needs approval first' if fr == 'proposed' else f'it cannot become {to} from there'))
     if to == 'open' and fr in ('done', 'closed', 'rejected') and not note: raise IssueError(400, 'reopening needs a note saying why')
     s = {'status': to, **({'closed_by': me, 'closed_at': A.now_ms()} if to == 'closed' else {})}
+    if ask: s['approval'] = {'ask': ask, 'by': me, 'ts': A.now_ms()}
+    made = await workspace_refs(A, T, d.get('assignee') or me, note) if to == 'done' else []
     feed = {'open': ('task_started', f'Working on #{d["id"]}: {d["title"]}') if fr == 'approved' else ('message', f'Reopened #{d["id"]}: {note}'),
             'done': ('task_done', f'Done #{d["id"]} (awaiting review): {d["title"]}'), 'closed': ('message', f'Closed #{d["id"]}' + (f': {note}' if note else '')),
             'approved': ('message', f'Approved #{d["id"]}: {d["title"]}'), 'rejected': ('message', f'Rejected #{d["id"]}' + (f': {note}' if note else ''))}[to]
-    return await log(A, T, d, me, {'kind': 'status', 'from': fr, 'to': to, 'text': note + asked(chat)}, s, feed)
+    return await log(A, T, d, me, {'kind': 'status', 'from': fr, 'to': to, 'text': note + asked(chat), **({'workspace': made} if made else {})}, s, feed)
+
+
+FILE_REF = re.compile(r'(?<![\w/:.@-])((?:[\w.-]+/){0,4}[\w-][\w.-]{0,100}\.[A-Za-z0-9]{1,6})(?![\w/])')
+REFS_MAX = 8
+SUBFOLDERS_MAX = 15  # folders searched for a bare file name
+
+
+async def workspace_refs(A, T, staff, text):
+    """The files of the agent's workspace that a done note names (drafts-20261225.md, posts/winter.md): [{staff, path, name}],
+    shown as the mission's deliverables. A name is kept only when that file is there (each folder is listed once, on the agent host)."""
+    names = list(dict.fromkeys(m[1] for m in FILE_REF.finditer(text or '') if '://' not in m[1]))[:REFS_MAX]
+    if not names or A.BOT_T.get(staff) != T: return []
+    try:
+        import remote_agents as RAG, workspace_files as WSF, urllib.parse
+        cfg = RAG.config(A)
+        if not cfg: return []
+        seen, tree, out = {}, [], []
+        async def files(folder):
+            if folder not in seen:
+                code, d = await asyncio.wait_for(asyncio.to_thread(WSF.call_json, cfg, 'GET', f'/agent/{T}/{staff}/workspace?' + urllib.parse.urlencode({'path': folder}), None, timeout=15), 20)
+                ok = code == 200 and isinstance(d, dict)
+                seen[folder] = {x['name'] for x in (d.get('entries') or []) if not x.get('dir')} if ok else set()
+                if folder == '' and ok: tree[:] = (d.get('folders') or [])[:SUBFOLDERS_MAX]  # every folder of the workspace
+            return seen[folder]
+        await files('')
+        for path in names:
+            folder, _, name = path.rpartition('/')
+            at = path if name in await files(folder) else None
+            for sub in (tree if not folder and not at else []):  # a bare name: also its subfolders (drafts/…)
+                if name in await files(sub): at = f'{sub}/{name}'; break
+            if at: out.append({'staff': staff, 'path': at, 'name': name})
+        return out
+    except Exception as e: print('workspace refs', T, staff, type(e).__name__, flush=True); return []

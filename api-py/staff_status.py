@@ -67,3 +67,4 @@ def summarize(connection, tasks, now):
             'active_count': len(active), 'stale_count': len(stale), 'last_update': updated,
             'connection': 'not_connected' if not connection else 'online' if heartbeat and now - heartbeat <= HEARTBEAT_MS else 'offline' if heartbeat else 'unknown',
             'reason': 'Execution updates stopped' if active and not fresh else 'Agent has not reported execution state' if state == 'unknown' else None}
+

@@ -1,6 +1,8 @@
 // Agent Settings → Files & devices → Workspace: the agent's files (api-py/workspace_files.py). A tree of folders, the open folder's
 // content, open and edit a text file, rename or delete a file (AGENT.md is only edited), download a file, export a folder or everything
 // as a zip, import a zip (replace or keep files that exist). The self-hosted edition has no export or import.
+// kind 'brain': the same for the workspace's company brain (docs/agent-brain.md): no AGENT.md and no import, a New note button, and
+// a save sends the mtime the note was opened with, so a note an agent wrote meanwhile is not overwritten (the server answers 409).
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const one = v => String(Math.round(v * 10) / 10);
 export const size = n => n >= 1073741824 ? one(n / 1073741824) + ' GB' : n >= 1048576 ? one(n / 1048576) + ' MB' : n >= 1024 ? Math.round(n / 1024) + ' KB' : n + ' B';
@@ -27,14 +29,15 @@ export const filesCss = `
 #swp .wren{flex:1;display:flex;gap:6px;align-items:center}#swp .wren input{flex:1;min-width:0;margin:0}#swp .wrow button.dn{background:none;border:0;padding:6px;color:#9fb4d9;cursor:pointer}#swp .wimp label.opt{display:flex;gap:8px;align-items:flex-start;margin:6px 0}#swp .wimp label.opt input{width:auto;margin-top:2px}#swp .wprog{height:8px;border-radius:9px;background:#ffffff14;overflow:hidden;margin:8px 0}#swp .wprog i{display:block;height:100%;background:var(--pv-accent)}
 @media(max-width:700px){#swp .wpanes{grid-template-columns:1fr}#swp .wtree{height:auto;max-height:24vh;border-right:0;border-bottom:1px solid #fff1}#swp .wlist{height:auto;max-height:44vh}#swp .wrow .dt{display:none}}`;
 
-export const freshFiles = () => ({data: null, path: '', open: new Set(), loading: false, imp: null, edit: null, ren: null, err: ''});
+export const freshFiles = (kind = '') => ({kind, data: null, path: '', open: new Set(), loading: false, imp: null, edit: null, ren: null, err: ''});
+const brain = w => w?.kind === 'brain', rootName = w => brain(w) ? 'Company brain' : 'Workspace';
 
 function treeHTML(w) {
   const all = w.data.folders, kids = new Set(all.filter(p => p.includes('/')).map(p => p.slice(0, p.lastIndexOf('/'))));
   const shown = all.filter(p => parents(p).slice(0, -1).every(x => w.open.has(x)));
   const node = (p, name, depth, twist) => `<div class="wnode" role="treeitem" aria-level="${depth + 1}" aria-selected="${p === w.path}"${twist ? ` aria-expanded="${w.open.has(p)}"` : ''} style="padding-left:${depth * 14}px">
     ${twist ? `<button class="tw" data-ws-twist="${esc(p)}" aria-label="${w.open.has(p) ? 'Close' : 'Open'} ${esc(name)}">${w.open.has(p) ? '▾' : '▸'}</button>` : '<span class="tw"></span>'}<button class="nm${p === w.path ? ' sel' : ''}" data-ws-open="${esc(p)}" title="${esc(p || name)}">${FOLDER}<span>${esc(name)}</span></button></div>`;
-  return node('', 'Workspace', 0, false) + shown.map(p => node(p, p.slice(p.lastIndexOf('/') + 1), p.split('/').length, kids.has(p))).join('');
+  return node('', rootName(w), 0, false) + shown.map(p => node(p, p.slice(p.lastIndexOf('/') + 1), p.split('/').length, kids.has(p))).join('');
 }
 
 function importHTML(w, zipMax) {
@@ -59,10 +62,11 @@ function importHTML(w, zipMax) {
 export function workspaceBox(w, staff, canEdit) {
   if (!w?.data && w?.seq && !w.loading) return '<div class="box" data-ws-failed><p class="muted" style="margin-top:0">The files could not be loaded.</p><button data-ws-refresh>Retry</button></div>';
   if (!w?.data) return '<div class="box"><p class="muted">Loading…</p></div>';
-  const d = w.data, p = w.path, url = (kind, path) => `./api/wiring/${encodeURIComponent(staff)}/workspace/${kind}?path=${encodeURIComponent(path)}`, at = n => p ? p + '/' + n : n;
-  const crumbs = [['', 'Workspace'], ...parents(p).map(x => [x, x.slice(x.lastIndexOf('/') + 1)])];
-  const zips = window.PV_EDITION !== 'self';  // the self-hosted edition has no export or import
-  const top = n => !p && n === 'AGENT.md';  // the agent's instructions: edited like any text file, never renamed or deleted
+  const cb = brain(w), base = cb ? './api/wiring/_/company-brain' : `./api/wiring/${encodeURIComponent(staff)}/workspace`;
+  const d = w.data, p = w.path, url = (kind, path) => `${base}/${kind}?path=${encodeURIComponent(path)}`, at = n => p ? p + '/' + n : n;
+  const crumbs = [['', rootName(w)], ...parents(p).map(x => [x, x.slice(x.lastIndexOf('/') + 1)])];
+  const zips = window.PV_EDITION !== 'self', imports = zips && !cb;  // the self-hosted edition has no export or import; notes are not imported
+  const top = n => !cb && !p && n === 'AGENT.md';  // the agent's instructions: edited like any text file, never renamed or deleted
   const fileRow = (name, e) => {
     const path = at(name), ren = w.ren?.path === path;
     return `<div class="wrow">${FILE}${ren ? `<form class="wren" data-ws-rename-form><input name="wsName" value="${esc(w.ren.name)}" maxlength="200" aria-label="New name" required><button class="ok">Save</button><button type="button" data-ws-rename-cancel>Cancel</button></form>`
@@ -74,23 +78,26 @@ export function workspaceBox(w, staff, canEdit) {
   const rows = d.entries.map(e => e.dir
     ? `<div class="wrow">${FOLDER}<button class="nm" data-ws-open="${esc(at(e.name))}" title="Open ${esc(e.name)}">${esc(e.name)}</button><small class="muted dt">${esc(when(e.mtime))}</small><small class="muted sz"></small>${zips ? `<a class="dn" href="${esc(url('export', at(e.name)))}" download title="Download this folder as a zip" aria-label="Download folder ${esc(e.name)} as a zip">${DOWN}</a>` : ''}</div>`
     : fileRow(e.name, e)).join('')
-    + (canEdit && !p && !d.more && !d.entries.some(e => e.name === 'AGENT.md') ? fileRow('AGENT.md', null) : '');
+    + (canEdit && !cb && !p && !d.more && !d.entries.some(e => e.name === 'AGENT.md') ? fileRow('AGENT.md', null) : '');
   const busy = w.imp && ['sending', 'unpacking'].includes(w.imp.step), empty = !d.files && !d.folders.length;
-  return `<div data-workspace>${d.working ? '<p class="muted" style="margin-top:0">The agent is working now, so files may change. Importing has to wait until it finishes.</p>' : ''}
+  const working = cb ? 'An agent is working now, so notes may change. If one changes the note you are editing, saving tells you instead of overwriting it.' : 'The agent is working now, so files may change. Importing has to wait until it finishes.';
+  const intro = cb ? '<p class="muted" style="margin-top:0">Notes shared by every agent of this workspace that has the Second brain skill. Each agent’s own notes are in its Workspace, in the brain folder.</p>' : '';
+  return `<div data-workspace>${intro}${d.working ? `<p class="muted" style="margin-top:0">${working}</p>` : ''}
     <div class="wbar"><nav class="crumbs" aria-label="Folder">${crumbs.map(([x, n], i) => i === crumbs.length - 1 ? `<b aria-current="page">${esc(n)}</b>` : `<button data-ws-open="${esc(x)}">${esc(n)}</button><span class="muted">/</span>`).join('')}</nav>
       <button data-ws-refresh title="Refresh" aria-label="Refresh">↻</button>
-      ${!zips || empty ? '' : `<a class="btn" href="${esc(url('export', p))}" download data-ws-export>${DOWN}${p ? 'Export folder' : 'Export workspace'}</a>`}
-      ${zips ? `<button data-ws-import${busy ? ' disabled' : ''}>${UP}${p ? 'Import here' : 'Import'}</button>` : ''}</div>
-    ${zips ? importHTML(w, d.zip_max) : ''}${w.err ? `<p class="error" role="alert">${esc(w.err)}</p>` : ''}
+      ${cb && canEdit ? `<button data-ws-new>${PEN}New note</button>` : ''}
+      ${!zips || empty ? '' : `<a class="btn" href="${esc(url('export', p))}" download data-ws-export>${DOWN}${p ? 'Export folder' : cb ? 'Export all notes' : 'Export workspace'}</a>`}
+      ${imports ? `<button data-ws-import${busy ? ' disabled' : ''}>${UP}${p ? 'Import here' : 'Import'}</button>` : ''}</div>
+    ${imports ? importHTML(w, d.zip_max) : ''}${w.err ? `<p class="error" role="alert">${esc(w.err)}</p>` : ''}
     ${w.edit ? editorHTML(w) : ''}
     <div class="wpanes"><div class="wtree" role="tree" aria-label="Folders">${treeHTML(w)}</div>
-      <div class="wlist"${w.loading ? ' style="opacity:.5"' : ''}>${rows || `<p class="muted" style="padding:12px;margin:0">${empty ? 'No files yet. They appear here when the agent creates some, or import a zip.' : 'This folder is empty.'}</p>`}${d.more ? `<p class="muted" style="padding:8px 12px;margin:0">and ${d.more.toLocaleString('en-US')} more: export the folder to get them all.</p>` : ''}</div></div>
-    <small class="muted" style="display:block;margin-top:8px">Whole workspace: ${many(d.files, 'file')} · ${esc(size(d.bytes))}</small></div>`;
+      <div class="wlist"${w.loading ? ' style="opacity:.5"' : ''}>${rows || `<p class="muted" style="padding:12px;margin:0">${empty ? (cb ? 'No notes yet. They appear here when an agent with the Second brain skill writes one, or add one with New note.' : 'No files yet. They appear here when the agent creates some, or import a zip.') : 'This folder is empty.'}</p>`}${d.more ? `<p class="muted" style="padding:8px 12px;margin:0">and ${d.more.toLocaleString('en-US')} more: export the folder to get them all.</p>` : ''}</div></div>
+    <small class="muted" style="display:block;margin-top:8px">${cb ? 'All notes' : 'Whole workspace'}: ${many(d.files, 'file')} · ${esc(size(d.bytes))}</small></div>`;
 }
 
 // The text editor: a file opened from the list (w.edit {path, text, saved, loading, saving, error}); AGENT.md keeps its earlier versions.
 function editorHTML(w) {  // its own popup over the workspace; ← Back returns to the folder it was opened from
-  const e = w.edit, agent = e.path === 'AGENT.md', dirty = e.text != null && e.text !== e.saved;
+  const e = w.edit, agent = !brain(w) && e.path === 'AGENT.md', dirty = e.text != null && e.text !== e.saved;
   const body = e.loading ? '<p class="muted" style="padding:16px">Opening…</p>'
     : e.text == null ? `<p class="error" role="alert" style="margin:16px">${esc(e.error || 'This file cannot be opened.')}</p>`
     : `<textarea name="wsText" spellcheck="false" aria-label="Content of ${esc(e.path)}">${esc(e.text)}</textarea>`;
@@ -102,16 +109,25 @@ function editorHTML(w) {  // its own popup over the workspace; ← Back returns 
 }
 export async function openText(h, path) {
   const {w} = h; w.edit = {path, loading: true}; w.ren = null; h.render();
-  try { const d = await h.api('GET', `${h.path}/text?path=${encodeURIComponent(path)}`); w.edit = {path, text: d.text, saved: d.text}; }
-  catch (e) { w.edit = path === 'AGENT.md' && /not found|no files/i.test(e.message) ? {path, text: '', saved: ''} : {path, error: e.message}; }  // instructions not written yet: start empty
+  try { const d = await h.api('GET', `${h.path}/text?path=${encodeURIComponent(path)}`); w.edit = {path, text: d.text, saved: d.text, mtime: d.mtime}; }
+  catch (e) { w.edit = !brain(w) && path === 'AGENT.md' && /not found|no files/i.test(e.message) ? {path, text: '', saved: ''} : {path, error: e.message}; }  // instructions not written yet: start empty
   if (h.live()) h.render();
 }
 export async function saveText(h, text) {
   const {w} = h, e = w.edit; if (!e) return;
   e.text = text; e.saving = true; e.error = ''; h.render();
-  try { await h.api('PUT', h.path + '/text', {path: e.path, text}); e.saved = text; await openFolder(h, w.path).catch(() => {}); }
+  try { const r = await h.api('PUT', h.path + '/text', {path: e.path, text, ...(Number.isInteger(e.mtime) ? {mtime: e.mtime} : {})}); e.saved = text; if (Number.isInteger(r?.mtime)) e.mtime = r.mtime; await openFolder(h, w.path).catch(() => {}); }
   catch (er) { e.error = er.message; }
   e.saving = false; if (h.live()) h.render();
+}
+// Company brain → New note: an empty editor for <open folder>/<name>.md; mtime 0 means "must not exist yet" (409 when it does)
+export function newNote(h, name) {
+  const {w} = h; name = String(name || '').trim(); if (!name) return;
+  if (name.includes('/') || name.startsWith('.')) { w.err = 'Give the note a name without "/" (not starting with a dot).'; return h.render(); }
+  if (!/\.[A-Za-z0-9]{1,8}$/.test(name)) name += '.md';
+  const path = w.path ? w.path + '/' + name : name;
+  if (w.data?.entries.some(e => e.name === name)) { w.err = `${name} already exists here: open it from the list.`; return h.render(); }
+  w.err = ''; w.ren = null; w.edit = {path, text: '', saved: '', mtime: 0}; h.render();
 }
 export async function renameEntry(h, name) {
   const {w} = h, r = w.ren; if (!r) return;

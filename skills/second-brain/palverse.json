@@ -1,0 +1,9 @@
+{
+  "label": "Second brain",
+  "category": "Productivity",
+  "summary": "Markdown notes about the business: its own personal brain, and the company brain every agent shares",
+  "risk": "low",
+  "help": "Plain .md files. Personal: brain/ in this agent's workspace. Company: one shared folder per workspace; every agent with this tool reads it and updates it when a person asks.",
+  "agent_only": true,
+  "tools": ["Read"]
+}

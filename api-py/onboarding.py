@@ -127,6 +127,11 @@ def task_for(tool, name):
             + connect(name))
 
 
+def owner_of(bots):
+    """The workspace's Business Owner: the agent marked default, else Alex ('brain'); None when it has neither."""
+    return next((x for x in bots if x.get('default')), None) or next((x for x in bots if x['id'] == 'brain'), None)
+
+
 async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=True):
     """The guide's four steps, in order; open = the first one not done."""
     import staff_wiring as SW, tool_accounts as TA
@@ -175,19 +180,26 @@ async def guide(A, T, email, ob, boss, wires, working_ids, pool=(), agent_host=T
     linked = await SW.C(A).count_documents({'wid': w['id'], 'chat_id': {'$not': {'$regex': '^app:'}}}) if w.get('id') else 0
     telegram = {'bot': ch.get('bot_username'), 'link': ch.get('link') or '', 'linked': bool(linked)} if ch and ch.get('type') == 'telegram_bot' else None
     # suggest: the one tool offered (self-hosted the browser, palverse.io Google Drive); tools keeps them all for apps connected later
-    return {'steps': steps, 'done': all(x['done'] for x in steps), 'boss': boss, 'name': person, 'agent_host': agent_host,
+    # no Business Owner (e.g. it was never seeded): step 1 lets the person choose which agent becomes it
+    team = [x for x in A.tbots(T) if x.get('staffList')] or A.tbots(T)
+    owner = None if owner_of(A.tbots(T)) else [{'id': x['id'], 'name': (x.get('staffList') or [{}])[0].get('name') or x.get('name') or x['id'],
+                                                 'role': x.get('name') or ''} for x in team]
+    return {'steps': steps, 'done': all(x['done'] for x in steps), 'boss': boss, 'name': person, 'agent_host': agent_host, 'choose_owner': owner,
             'celebrated': bool(ob.get('celebrated_at')), 'telegram': telegram, 'hidden': bool(ob.get('hidden')),  # hidden: no popup on each visit (Reset shows it again)
             'brains': brains, 'existing': existing, 'open_models': open_models, 'brain_name': next((b['name'] for b in pool if b['id'] == ref), '') if brain else '',
             'tools': tools, 'suggest': 'browser' if getattr(A, 'SELF_HOSTED', False) else drive['id'], 'tool': tool, 'tool_name': tname, 'task': task_for(tool, tname) if tool else '', 'task_sent': bool(ob.get('task_at'))}
 
 
 async def set_character(A, T, email, role, o):
-    """Step 1: the boss's name."""
+    """Step 1: the boss's name; in a workspace with no Business Owner, also which agent becomes it (agent)."""
     name = ' '.join(str(o.get('name') or '').split())[:40]
     if not name: return 400, {'error': 'Enter a name for your AI boss.'}
     bots = A.tbots(T)
-    b = next((x for x in bots if x.get('default')), None) or next((x for x in bots if x['id'] == 'brain'), None)
-    if not b: return 409, {'error': 'This workspace has no Business Owner.'}
+    b = owner_of(bots)
+    if not b:  # no Business Owner yet: the agent they chose becomes it
+        b = next((x for x in bots if x['id'] == o.get('agent')), None) if o.get('agent') else None
+        if not b: return 409, {'error': 'This workspace has no Business Owner yet: choose the agent who runs your AI team.', 'choose_owner': True}
+        await A.make_boss(b, T)
     r = await A.rename_bot(b, T, staff=name)
     if r.status_code >= 400: return r.status_code, json.loads(r.body or b'{}')
     await A.TEN.update_one({'id': T}, {'$set': {'onboarding.character_at': A.now_ms()}})

@@ -73,6 +73,15 @@ WINDOWS_ENV = ('SYSTEMROOT', 'SYSTEMDRIVE', 'WINDIR', 'COMSPEC', 'PATHEXT', 'USE
 AGENT_FILES = {'tools': ['Edit', 'Glob', 'Grep', 'Read', 'Write'], 'allow': ['Read(./**)', 'Glob(./**)', 'Grep(./**)', 'Edit(./**)', 'Write(./**)']}
 STAFF_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,63}$')
 AGENT_MD_MAX, AGENT_MD_KEEP = 20000, 20
+# The second-brain skill (docs/agent-brain.md): Markdown notes as plain files. Personal: work/brain/ in the agent's own workspace.
+# Company: <data>/company-brains/<tenant>/, shared by the workspace's agents that have the skill (read and write); never another workspace's.
+BRAIN_SKILL, PERSONAL_BRAIN = 'second-brain', 'brain'
+BRAIN_FILE_TOOLS = ('Read', 'Glob', 'Grep', 'Edit', 'Write')
+def brain_brief(company):
+    return ('# Second brain\nYou have two brains of Markdown notes (see the second-brain skill\'s SKILL.md):\n'
+            f'- personal: the folder {PERSONAL_BRAIN}/ in your workspace (only you);\n'
+            f'- company: {company}/ (shared by every agent of this workspace that has the second-brain skill). It is outside your workspace, '
+            'but you may read, create, edit, move and delete notes there with your file tools (Read, Glob, Grep, Edit, Write; the shell too when you have it).')
 AGENT_RULES = '''You work in your own workspace: the current folder. It is private to you; keep your files, notes and drafts there and organise
 them as you like (create, edit, move or delete files and folders). You cannot reach anything outside it.
 AGENT.md in your workspace holds your own instructions for this workspace; they are shown below. When the workspace OWNER or an ADMIN
@@ -280,6 +289,12 @@ class JobStore:
         with self.lock:
             if doc['_id'] in self.docs: raise ValueError('duplicate job id')
             self.docs[doc['_id']] = json.loads(json.dumps(doc)); self.save(self.docs[doc['_id']])
+
+    def delete_many(self, q):
+        with self.lock:
+            gone = [i for i, d in self.docs.items() if self.match(d, q)]
+            for i in gone: (self.dir / f'{i}.json').unlink(missing_ok=True); del self.docs[i]
+        return len(gone)
 
     def update_one(self, q, update):
         with self.lock:
@@ -953,6 +968,7 @@ class RemoteAgents:
         self.claude.create_index([('updated', -1)])  # the list: latest activity first
         self.agents_root = self.home / 'data' / 'agents'
         self.tenant_skills_root = self.home / 'data' / 'tenant-skills'  # workspace skills: <tenant>/<name>/ (skills.install_tenant)
+        self.company_brains_root = self.home / 'data' / 'company-brains'  # the second-brain skill's company notes: <tenant>/ (brain_access)
         self.setup_lock, self.setups = asyncio.Lock(), {}  # one skill-pack setup at a time on this host (tenant_pack_setup)
         for rec in self.tenant_skills_root.glob(f'*/{skills.PACKS}/*.json'):  # a restart ended any setup that was running
             d = skills.pack_record(rec.parent.parent, rec.stem)
@@ -1018,6 +1034,7 @@ class RemoteAgents:
         r.add_api_route('/agent/{tenant}/{staff}/instructions/{version}', self.agent_instruction_version, methods=['GET'])
         r.add_api_route('/tenant/{tenant}/usage', self.tenant_usage, methods=['GET'])
         r.add_api_route('/tenant/{tenant}/agents', self.tenant_agents_delete, methods=['DELETE'])  # Reset settings: every agent's files  # Palverse's 1 GB a workspace (api-py/resource_limits.py)
+        r.add_api_route('/tenant/{tenant}/erase', self.tenant_erase, methods=['POST'])  # a deleted account's workspace: everything of it
         w = '/agent/{tenant}/{staff}/workspace'  # the owner's view of an agent's files (workspace_files.py)
         r.add_api_route(w, self.ws_list, methods=['GET'])
         r.add_api_route(w + '/file', self.ws_file, methods=['GET'])
@@ -1027,6 +1044,13 @@ class RemoteAgents:
         r.add_api_route(w + '/delete', self.ws_delete, methods=['POST'])
         r.add_api_route(w + '/imports', self.ws_import, methods=['POST'])
         r.add_api_route(w + '/imports/{iid}', self.ws_import_one, methods=['GET', 'PUT', 'POST', 'DELETE'])
+        cb = '/tenant/{tenant}/company-brain'  # the owner's view of the company brain's notes (docs/agent-brain.md): no zip import
+        r.add_api_route(cb, self.cb_list, methods=['GET'])
+        r.add_api_route(cb + '/file', self.cb_file, methods=['GET'])
+        r.add_api_route(cb + '/export', self.cb_export, methods=['GET'])
+        r.add_api_route(cb + '/text', self.cb_text, methods=['GET', 'PUT'])
+        r.add_api_route(cb + '/rename', self.cb_rename, methods=['POST'])
+        r.add_api_route(cb + '/delete', self.cb_delete, methods=['POST'])
         r.add_api_route('/claude/{cid}', self.claude_delete, methods=['DELETE'])
 
     def brain_credential(self, auth, value):
@@ -1815,6 +1839,64 @@ class RemoteAgents:
             return self.imports.view(u)
         return await self.ws(run)
 
+    # ---------- the company brain's notes, for the workspace's owner and admins (docs/agent-brain.md) ----------
+    # The workspace's agents edit the same files while people look, so a save sends the mtime it opened (409 when an agent wrote
+    # the file since) instead of waiting until no agent works. Nothing is imported here: notes are written one by one.
+    def cb_root(self, tenant, create=False): return WF.Folder(self.company_brain(tenant, create=create))
+
+    def tenant_working(self, tenant):
+        return any((r := self.row(c)) and r.get('tenant') == tenant for c in list(self.procs))
+
+    async def cb_list(self, tenant: str, request: Request):
+        async def run():
+            d = await asyncio.to_thread(WF.overview, self.cb_root(tenant), request.query_params.get('path') or '')
+            return {**d, 'working': self.tenant_working(tenant)}
+        return await self.ws(run)
+
+    async def cb_file(self, tenant: str, request: Request):
+        async def run():
+            _, size, it = await asyncio.to_thread(WF.read, self.cb_root(tenant), request.query_params.get('path') or '')
+            return StreamingResponse(it, media_type='application/octet-stream', headers={'content-length': str(size)})
+        return await self.ws(run)
+
+    async def cb_export(self, tenant: str, request: Request):
+        async def run():
+            _, it = await asyncio.to_thread(WF.export, self.cb_root(tenant), request.query_params.get('path') or '')
+            return StreamingResponse(it, media_type='application/zip')
+        return await self.ws(run)
+
+    async def cb_text(self, tenant: str, request: Request):
+        """GET ?path=: {path, text, size, mtime}. PUT {path, text, mtime?}: save it; mtime from GET, or none for a new note."""
+        async def run():
+            if request.method == 'GET':
+                d, rel = self.cb_root(tenant), request.query_params.get('path') or ''
+                text, size = await asyncio.to_thread(WF.text_file, d, rel)
+                return {'path': rel, 'text': text, 'size': size, 'mtime': WF.stamp(d, rel)}
+            o = await self.body(request, limit=WF.TEXT_MAX * 2 + 5000)
+            if o['tenant'] != tenant: raise GridError(404, 'Workspace not found.')
+            rel, text, mt = o.get('path') or '', o.get('text'), o.get('mtime')
+            if not isinstance(text, str) or len(text.encode()) > WF.TEXT_MAX: raise GridError(400, 'The text must be up to 1 MB.')
+            if mt is not None and (not isinstance(mt, int) or isinstance(mt, bool)): raise GridError(400, 'Invalid mtime.')
+            d = self.cb_root(tenant, create=True)
+            await asyncio.to_thread(WF.write_text, d, rel, text, mt)
+            return {'ok': True, 'path': rel, 'mtime': WF.stamp(d, rel)}
+        return await self.ws(run)
+
+    async def cb_rename(self, tenant: str, request: Request):
+        async def run():
+            o = await self.body(request, limit=8000)
+            if o['tenant'] != tenant: raise GridError(404, 'Workspace not found.')
+            return {'ok': True, 'path': await asyncio.to_thread(WF.rename, self.cb_root(tenant), o.get('path') or '', o.get('to'))}
+        return await self.ws(run)
+
+    async def cb_delete(self, tenant: str, request: Request):
+        async def run():
+            o = await self.body(request, limit=8000)
+            if o['tenant'] != tenant: raise GridError(404, 'Workspace not found.')
+            await asyncio.to_thread(WF.delete, self.cb_root(tenant), o.get('path') or '')
+            return {'ok': True}
+        return await self.ws(run)
+
     async def ws_unpack(self, key, u):
         agent = self.agent_dir(*key, create=True)
         try:
@@ -1846,6 +1928,30 @@ class RemoteAgents:
         files = sum(len(fns) for _, _, fns in os.walk(root, followlinks=False)) if root.is_dir() else 0
         if root.is_dir(): await asyncio.to_thread(shutil.rmtree, root)
         return {'ok': True, 'files': files}
+
+    async def tenant_erase(self, tenant: str, request: Request):
+        """POST {tenant, brains: [ids]}: erases all this host keeps of a deleted workspace: its agents' folders, company brain, workspace
+        skills, Claude sessions, background jobs, Chrome instances and the logins of its brains. Refused while one of its agents works."""
+        async def run():
+            o = await self.body(request, 200000); brains = o.get('brains') or []
+            if o['tenant'] != tenant: raise GridError(404, 'Workspace not found.')
+            if not isinstance(brains, list) or not all(isinstance(b, str) and PROFILE_RE.fullmatch(b) for b in brains):
+                raise GridError(400, 'Invalid brain profile.')
+            folders = [r / tenant for r in (self.agents_root, self.company_brains_root, self.tenant_skills_root)] + [BRAIN_PROFILES / b for b in brains]
+            if any(d.is_symlink() for d in folders): raise GridError(400, 'Invalid workspace.')
+            sessions = [r['_id'] for r in self.claude.find({'tenant': tenant}, {'_id': 1})]
+            if set(sessions) & set(self.procs) or self.bg.count_documents({'tenant': tenant, 'status': {'$in': list(JOB_OPEN)}}):
+                raise GridError(409, 'One of its agents is working.')
+            for r in list(self.chrome.find({'tenant': tenant}, {'_id': 1})): await self.close_chrome(r['_id'])
+            for d in folders:
+                if d.is_dir(): await asyncio.to_thread(shutil.rmtree, d)
+            for cid in sessions:
+                if (d := self.root / cid).is_dir(): await asyncio.to_thread(shutil.rmtree, d)
+                self.claude.delete_one({'_id': cid})  # after its folder, so a failure is found again at the next try
+            jobs = self.bg.delete_many({'tenant': tenant})
+            for b in brains: self.usage.delete_many({'profile': b})
+            return {'ok': True, 'sessions': len(sessions), 'jobs': jobs}
+        return await self.guarded(run)
 
     async def tenant_usage(self, tenant: str):
         """Bytes in the workspace's agents' work/ folders (regular files; links are not followed)."""
@@ -1962,6 +2068,9 @@ class RemoteAgents:
         pol = skills.policy(brain['tools'], bool(agent), skill_env, shell_commands=brain.get('shell_commands'), sandbox=bool(brain.get('sandbox')), tenant_dir=tdir)
         names = set(AGENT_FILES['tools'] if agent else ()) | pol['tools']
         allow = list(AGENT_FILES['allow'] if agent else ()) + pol['allow']
+        company = self.brain_access(agent, brain['tools'])
+        if company:
+            names |= set(BRAIN_FILE_TOOLS); allow += [f'{t}(/{skills.posix(str(company))}/**)' for t in BRAIN_FILE_TOOLS]
         env.update(pol['env'])
         args = ['--strict-mcp-config', '--setting-sources', '', '--no-chrome', '--tools', ','.join(sorted(names))]
         mcp_file = d / 'mcp.json'  # holds tokens: owner-only, outside the agent's workspace, removed after the turn
@@ -1980,9 +2089,10 @@ class RemoteAgents:
         brief = [x for x in (AGENT_RULES if agent else None,
                              ('# Your instructions (AGENT.md)\n' + md) if md else ('AGENT.md does not exist yet; create it when the owner first '
                               'asks you to change how you behave.' if agent else None),
-                             pol['prompt'],
+                             pol['prompt'], brain_brief(company) if company else None,
                              SITE_BRIEF if 'website' in brain['tools'] else None) if x]
         if brief: args += ['--append-system-prompt', '\n\n'.join(brief)]
+        if company: args += ['--add-dir', str(company)]
         if allow: args += ['--allowedTools', *allow]
         args += ['--disallowedTools', *PROTECTED_READS, *pol['deny'], *(['WebSearch'] if brain.get('type') == 'fireworks' else [])]  # Fireworks has no server-side web search
         return args, env
@@ -1994,6 +2104,21 @@ class RemoteAgents:
     def tenant_skills_dir(self, tenant):
         if not TENANT_RE.match(tenant or '') or tenant in ('.', '..'): raise GridError(400, 'Invalid workspace.')
         return self.tenant_skills_root / tenant
+
+    def company_brain(self, tenant, create=False):
+        if not TENANT_RE.match(tenant or '') or tenant in ('.', '..'): raise GridError(400, 'Invalid workspace.')
+        d = self.company_brains_root / tenant
+        if create and not d.exists(): d.mkdir(parents=True, mode=0o700)
+        return d
+
+    def brain_access(self, agent, tools):
+        """For an agent with the second-brain skill: makes its personal brain (work/brain/) and its workspace's company brain folder,
+        -> the company folder (to allow, mount and name in the brief); None without the skill."""
+        if not agent or BRAIN_SKILL not in (tools or ()): return None
+        mine = agent / 'work' / PERSONAL_BRAIN
+        if not mine.is_symlink(): mine.mkdir(exist_ok=True)
+        d = self.company_brain(agent.parent.name, create=True)  # <agents>/<tenant>/<staff>
+        return None if d.is_symlink() or not d.is_dir() else d
 
     def skill_mounts(self, tenant):
         """Read-only folders a sandboxed turn sees besides its agent's own: the system skills and only its own workspace's skills;
@@ -2227,6 +2352,8 @@ class RemoteAgents:
             await asyncio.to_thread(chown_tree, agent, SANDBOX_UID)
             packed = self.pack_turn_mounts(r['tenant'], d, n)
             mcp = d / 'mcp.json'; mounts = [(str(agent), False)] + self.skill_mounts(r['tenant']) + packed
+            if company := self.brain_access(agent, brain['tools']):  # the company brain, writable at the same path
+                await asyncio.to_thread(chown_tree, company, SANDBOX_UID); mounts.append((str(company), False))
             if mcp.exists(): os.chown(mcp, SANDBOX_UID, SANDBOX_UID); mounts.append((str(mcp), True))
             name = f'ra-{cid}-{n}'
             if not INPLACE: self.boxes[cid] = name  # its container is removed after the turn
@@ -2306,6 +2433,8 @@ class RemoteAgents:
         await asyncio.to_thread(chown_tree, home, SANDBOX_UID)
         packed = self.pack_turn_mounts(r['tenant'], d, n)
         mounts = [(str(agent), False), (str(home), False)] + self.skill_mounts(r['tenant']) + packed
+        if company := self.brain_access(agent, brain['tools']):
+            await asyncio.to_thread(chown_tree, company, SANDBOX_UID); mounts.append((str(company), False))
         name = f'ra-{cid}-{n}'
         if not INPLACE: self.boxes[cid] = name  # its container is removed after the turn
         args = sandbox_cmd(name, args, env, self.work_dir(r), mounts, d / f'turn-{n}.env', entrypoint='codex', memory=PACK_TURN_MEMORY if packed else '1g')
@@ -2343,9 +2472,12 @@ class RemoteAgents:
         """The agent's standing instructions: Palverse's rules, its AGENT.md, its skills, the Website Builder brief."""
         try: md = (agent / 'work' / 'AGENT.md').read_text(encoding='utf-8', errors='replace')[:AGENT_MD_MAX].strip()
         except OSError: md = None
+        company = self.brain_access(agent, brain['tools'])
         brief = [x for x in (AGENT_RULES,
                              ('# Your instructions (AGENT.md)\n' + md) if md else 'AGENT.md does not exist yet; create it when the owner first '
-                             'asks you to change how you behave.', pol['prompt'], SITE_BRIEF if 'website' in brain['tools'] else None) if x]
+                             'asks you to change how you behave.', pol['prompt'],
+                             brain_brief(company) if company else None,
+                             SITE_BRIEF if 'website' in brain['tools'] else None) if x]
         return '\n\n'.join(brief)
 
     async def finish_turn(self, cid, n, proc, log, codex=None):

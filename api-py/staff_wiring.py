@@ -69,6 +69,21 @@ def tg_call(token, method, params=None, timeout=20, *, upload=None):
     return d.get('result')
 
 
+TG_COMMANDS = [  # the bot's command menu in Telegram (tg_commands); TG_COMMANDS_V: bump when it changes, so webhooks_migrate sends it to existing bots
+    {'command': 'new', 'description': 'Start a new conversation'}, {'command': 'stop', 'description': 'Stop the current work'},
+    {'command': 'footer', 'description': 'Brain, time and tokens for all agents: /footer on or /footer off'},
+    {'command': 'status', 'description': 'What is connected'},
+    {'command': 'jobs', 'description': 'Background jobs (long renders) in this chat'},
+    {'command': 'brains', 'description': 'Brains (owner): list, switch, add, check, reconnect, delete'},
+    {'command': 'help', 'description': 'How to use this bot'}]
+TG_COMMANDS_V = 2  # 2: a menu per workspace (tg_commands)
+
+
+async def tg_commands(A, T):
+    """-> (the command menu for a bot of workspace T, its version as channel.cmd_v keeps it)."""
+    return TG_COMMANDS, str(TG_COMMANDS_V)
+
+
 class TelegramBot:
     type, label = 'telegram_bot', 'Telegram bot'
     help = 'Create a bot with @BotFather, paste its token here, then open the bot in Telegram and send the link code.'
@@ -87,16 +102,11 @@ class TelegramBot:
         if not (me or {}).get('is_bot', True): raise WiringError(400, 'That token is not for a bot.')
         hook_secret = await self.set_hook(A, tok, wire['id'], drop=True)
         mode = 'webhook' if hook_secret else 'polling'  # polling: an install Telegram cannot reach (http://localhost)
-        try: await asyncio.to_thread(tg_call, tok, 'setMyCommands', {'commands': [
-            {'command': 'new', 'description': 'Start a new conversation'}, {'command': 'stop', 'description': 'Stop the current work'},
-            {'command': 'footer', 'description': 'Brain, time and tokens for all agents: /footer on or /footer off'},
-            {'command': 'status', 'description': 'What is connected'},
-            {'command': 'jobs', 'description': 'Background jobs (long renders) in this chat'},
-            {'command': 'brains', 'description': 'Brains (owner): list, switch, add, check, reconnect, delete'},
-            {'command': 'help', 'description': 'How to use this bot'}]})
-        except WiringError: pass
+        cmds, cmd_v = await tg_commands(A, wire['tenant_id'])
+        try: await asyncio.to_thread(tg_call, tok, 'setMyCommands', {'commands': cmds})
+        except WiringError: cmd_v = ''  # sent again at the next start (webhooks_migrate)
         return {'type': self.type, 'bot_id': me.get('id'), 'bot_username': me.get('username', ''), 'bot_name': me.get('first_name', ''),
-                'mode': mode, 'token_enc': encrypted, 'hook_v': HOOK_V, **({'hook_hash': hashlib.sha256(hook_secret.encode()).hexdigest()} if hook_secret else {'offset': 0})}
+                'mode': mode, 'token_enc': encrypted, 'hook_v': HOOK_V, 'cmd_v': cmd_v, **({'hook_hash': hashlib.sha256(hook_secret.encode()).hexdigest()} if hook_secret else {'offset': 0})}
 
     async def set_hook(self, A, tok, wid, drop=False):
         """Point the bot's webhook at the public Palverse API (always webhooks, also from a local dev copy on the same database). Returns the new secret.
@@ -296,7 +306,7 @@ class SessionBrain(CLIBrain):
             return await super().run(A, ctx)
         import remote_agents as RAG
         site = ctx.get('website')  # this staff is the workspace's Website Builder: its own tool, not the brain's
-        tools = sorted(set(b.get('tools') or []) | ({'website'} if site else set()))
+        tools = sorted(set(await offered_tools(A, b.get('tools') or [])) | ({'website'} if site else set()))
         if pool and ctx.get('staff'): tools = sorted(set(tools) | await auto_skills(A, ctx['staff']))  # agent-tools (+ agent-team for Alex)
         shell_cmds = None  # the platform console's Shell setting for this workspace wins over what the agent was given
         tp = await tperm(A, ctx.get('tenant')) if pool else None
@@ -354,7 +364,7 @@ class SessionBrain(CLIBrain):
                          'skill → "A GitHub link in the chat" (skill-review first).]')
         if sid:
             prompt, files = split_prompt('', text, files)
-            body = {'tenant': ctx['tenant'], 'prompt': prompt, 'label': turn_label(ctx), **show_of(ctx, text), **({'model': b.get('model') or ''} if pool else {}),  # switched in Edit brain: applies from this turn
+            body = {'tenant': ctx['tenant'], 'prompt': prompt, 'label': turn_label(ctx), **show_of(ctx), **({'model': b.get('model') or ''} if pool else {}),  # switched in Edit brain: applies from this turn
                     **({'files': files} if files else {}), **({'sites': site['sites']} if site and site.get('sites') else {}),
                     **({'skill_env': senv} if senv else {}), **({'mcp_servers': mcps} if mcps else {})}
             if pool and b.get('auth') == 'token': body['token'] = A.dec_key(b['token_enc'])
@@ -380,7 +390,7 @@ class SessionBrain(CLIBrain):
                      + (f'Earlier in this chat (before this session started):\n{recent_text(ctx["recent"], max(500, min(6000, PROMPT_MAX - len(text) - 2500)))}\n\nThe new message:\n'
                         if ctx.get('recent') else ''))
             prompt, files = split_prompt(intro, text, files)
-            body = {'tenant': ctx['tenant'], 'prompt': prompt, 'label': turn_label(ctx), **show_of(ctx, text), 'model': b.get('model', ''), **({'files': files} if files else {}),
+            body = {'tenant': ctx['tenant'], 'prompt': prompt, 'label': turn_label(ctx), **show_of(ctx), 'model': b.get('model', ''), **({'files': files} if files else {}),
                     **({'sites': site['sites']} if site and site.get('sites') else {}),  # copies of its websites in its workspace
                     **({'skill_env': senv} if senv else {}), **({'mcp_servers': mcps} if mcps else {})}
             if pool and ctx.get('staff'): body['agent'] = ctx['staff']  # the session works in this agent's own workspace
@@ -1006,7 +1016,7 @@ async def agent_session(A, tenant, staff):
     import remote_agents as RAG, mcp_pool as MP
     out = await RAG.session_brain(A, ref, {})
     b = brain_for_wire(w, await P(A).find_one({'id': ref}))
-    tools = sorted(set(b.get('tools') or []) | await auto_skills(A, staff))
+    tools = sorted(set(await offered_tools(A, b.get('tools') or [])) | await auto_skills(A, staff))
     if b.get('type') == 'codex':
         tp = await tperm(A, tenant)
         if b.get('tenant_id') not in (None, tenant) and tenant not in (b.get('shared_with') or []):
@@ -1178,7 +1188,7 @@ async def inbound(A, wire, msg):
     if cmd in ('/help', '/start'):
         return await say(f'You are talking to {name} ({br.label if br else "no brain yet"}).\n'
                          '• Just type a message to give it work.\n• /new — start a new conversation\n• /stop — stop the current work (and its background jobs)\n• /status — what is connected'
-                         '\n• /jobs — its background jobs in this chat (long renders it runs after replying)'
+                         + '\n• /jobs — its background jobs in this chat (long renders it runs after replying)'
                          '\n• /footer on or /footer off — show or hide brain, time and tokens for all agents'
                          '\n• /automations — its scheduled tasks'
                          '\n• /brains — the workspace\'s brains (workspace owner): /brain <number> or /brain <number> all switches,'
@@ -1227,6 +1237,8 @@ async def inbound(A, wire, msg):
     if running: return await say('⏳ Still working on your last message. /stop to cancel it.')
     RUN_CTX[key] = ctx
     RUNS[key] = asyncio.create_task(work(A, wire, ch, br, ctx))
+
+
 
 
 CHAT_STATUS = {'working': '✅ Working', 'failed': '❌ Connection failed', 'unverified': '⚪ Unverified'}
@@ -1649,9 +1661,9 @@ async def work(A, wire, ch, br, ctx):
             except Exception as x: print('auto-rotate', type(x).__name__, x, flush=True)
 
 
-def show_of(ctx, text):  # {'show': the person's own message} for the agent host's Sessions view, when this turn is that message
+def show_of(ctx):  # {'show': the person's own message} for Chat and the agent host's Sessions view, when this turn is that message (not the notes Palverse adds to it)
     sf = ctx.get('show_for')  # an automation or a resumed turn replaces the text: then Sessions shows the whole prompt
-    return {'show': sf[1][:4000], **({'show_who': sf[2][:120]} if sf[2] else {})} if sf and sf[1] and text == sf[0] else {}
+    return {'show': sf[1][:4000], **({'show_who': sf[2][:120]} if sf[2] else {})} if sf and sf[1] and ctx.get('text') == sf[0] else {}
 
 
 def turn_label(ctx):
@@ -1761,7 +1773,7 @@ async def poll_bot(A, wid):
 
 
 # ---------------------------------------------------------------- approvals in the chat (email: "Ask me each time")
-TAP_RE = re.compile(r'^(?:(mail):(ma_[0-9a-f]{16}):(ok|no)|(ask):(aq_[0-9a-f]{16}):(ok|always|no)|(task):(at_[0-9a-f]{16}):(ok|no)|(iss):(\d{1,9}):(ok|no|close|shut|reopen))$')  # mail: an email to send; ask / task: a colleague's question or task (agent_ask.py); iss: Execute / Reject / Close an issue assigned to this agent (agent_issues.py)
+TAP_RE = re.compile(r'^(?:(mail):(ma_[0-9a-f]{16}):(ok|no)|(ask):(aq_[0-9a-f]{16}):(ok|always|no)|(task):(at_[0-9a-f]{16}):(ok|no)|(iss):(\d{1,9}):(ok|no|close|shut|reopen|yes))$')  # mail: an email to send; ask / task: a colleague's question or task (agent_ask.py); iss: Execute / Reject / Close an issue assigned to this agent (agent_issues.py)
 
 
 async def ask_approval(A, wid, chat_id, text, aid, kind='mail'):
@@ -1788,7 +1800,7 @@ async def tap(A, wire, cq):
         return await answer('Only the owner or an admin who linked this chat can approve this.', True)
     if m[10]:  # an issue assigned to this agent: Execute (a turn here with its brain), Reject or Close (agent_issues.py)
         import agent_issues as AIS
-        await answer({'ok': 'Write your instructions.', 'no': 'Rejected.', 'close': 'Closed.', 'shut': 'Closed.', 'reopen': 'Write why it should be reopened.'}[m[12]])
+        await answer({'ok': 'Write your instructions.', 'no': 'Rejected.', 'close': 'Closed.', 'shut': 'Closed.', 'reopen': 'Write why it should be reopened.', 'yes': 'Approved.'}[m[12]])
         line = await AIS.tap(A, wire, int(m[11]), m[12], who, chat_id, user_id=frm.get('id'), email=conv.get('paired_by'))
         try: await asyncio.to_thread(tg_call, tok, 'editMessageText', {'chat_id': chat_id, 'message_id': msg.get('message_id'),
                                                                          'text': (str(msg.get('text') or '') + '\n\n' + line)[:TG_MAX], 'disable_web_page_preview': True})
@@ -1851,6 +1863,17 @@ def tools_missing(tools, known, seen, now):
     seen = {k: v for k, v in (seen or {}).items() if k in tools and k not in known}
     gone = [t for t in tools if t not in known and now - seen.setdefault(t, now) >= TOOLS_GRACE_S]
     return [t for t in tools if t not in gone], {k: v for k, v in seen.items() if k not in gone}, gone
+
+
+async def offered_tools(A, tools):
+    """An agent's saved tools without those the agent host no longer offers: it refuses the whole turn for one it does not know
+    ("Unsupported brain tools: drive"), and sweep_tools forgets a retired tool only after TOOLS_GRACE_S. Nothing is saved here. A
+    workspace's own ws- skills stay (the host skips a missing one itself), and so does everything when the host's list is unknown."""
+    if not tools: return []
+    cat = await system_skills(A)
+    if cat is None: return list(tools)
+    known = set(skill_index(cat)) | AUTO_SKILLS
+    return [t for t in tools if t in known or t.startswith('ws-')]
 
 
 async def sweep_tools(A, now=None):
@@ -2082,9 +2105,17 @@ async def safe_inbound(A, wire, msg):
 
 async def webhooks_migrate(A):
     """Production start-up: move Telegram bots that a local dev copy connected in the old polling mode to webhooks. Pending
-    updates are kept, so messages sent while nothing was polling are delivered now."""
-    if hook_origin(A) is None: return  # a self-hosted install without https: its bots stay on polling (poll_watch)
-    ch = CHANNELS['telegram_bot']  # also bots registered before HOOK_V (e.g. without button taps): register them again
+    updates are kept, so messages sent while nothing was polling are delivered now. Bots whose command menu is older than
+    TG_COMMANDS_V get the current one."""
+    ch = CHANNELS['telegram_bot']
+    async for wire in W(A).find({'channel.type': 'telegram_bot'}):
+        try:
+            cmds, cmd_v = await tg_commands(A, wire['tenant_id'])
+            if (wire.get('channel') or {}).get('cmd_v') == cmd_v: continue
+            await asyncio.to_thread(tg_call, ch.token(A, wire), 'setMyCommands', {'commands': cmds})
+            await W(A).update_one({'id': wire['id']}, {'$set': {'channel.cmd_v': cmd_v}})
+        except Exception as e: print('staff wiring commands', wire['id'], type(e).__name__, e, flush=True)
+    if hook_origin(A) is None: return  # a self-hosted install without https: its bots stay on polling (poll_watch)  # also bots registered before HOOK_V (e.g. without button taps): register them again
     async for wire in W(A).find({'channel.type': 'telegram_bot', '$or': [{'channel.mode': 'polling'}, {'channel.hook_v': {'$ne': HOOK_V}}]}):
         try:
             secret = await ch.set_hook(A, ch.token(A, wire), wire['id'])
@@ -2413,6 +2444,10 @@ async def settings(A, req, path, method, email, tenant, role, agent=False):
             key = footer_key({'tenant': tenant, 'email': email})
             await A.db.agent_reply_preferences.update_one({'_id': key}, {'$set': {'footer': body['enabled']}}, upsert=True)
             return A.J(200, {'reply_footer': body['enabled']})
+        if path == BASE + '/_/company-brain' or path.startswith(BASE + '/_/company-brain/'):  # the company brain's notes (docs/agent-brain.md): browse, edit, download; reads its body itself
+            if agent: raise WiringError(403, 'Only people use this, in Agent Settings.')
+            import workspace_files as WSF
+            return await WSF.owner_api(A, req, '/workspace' + path[len(BASE + '/_/company-brain'):], method, tenant, None, email)
         if path == BASE + '/_/mcp' or path.startswith(BASE + '/_/mcp/'):  # the workspace MCP pool (owner/admin)
             if method != 'GET' and not can(tp, 'brains', 'mcp'): raise WiringError(403, 'MCP servers are not enabled for this workspace. Ask Palverse to turn them on.')
             import mcp_pool as MP
