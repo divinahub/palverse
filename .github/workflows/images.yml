@@ -47,7 +47,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=${{ matrix.image }}-${{ matrix.arch }}
       - run: mkdir -p digests && touch "digests/${DIGEST#sha256:}"
         env: {DIGEST: '${{ steps.push.outputs.digest }}'}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with: {name: 'digest-${{ matrix.image }}-${{ matrix.arch }}', path: digests/*, retention-days: 1}
 
   publish:
